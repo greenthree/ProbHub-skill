@@ -1463,6 +1463,7 @@ class SpecialJudgeIntegrationTests(unittest.TestCase):
                 {"type": "interactive", "interactor": "code/interactor.cpp"},
                 """
                 #include <chrono>
+                #include <cstddef>
                 #include <iostream>
                 #include <thread>
                 #include <vector>
@@ -1470,7 +1471,13 @@ class SpecialJudgeIntegrationTests(unittest.TestCase):
                     long long x;
                     if (!(std::cin >> x)) return 1;
                     std::vector<char> memory(32 * 1024 * 1024, 1);
+                    volatile unsigned char touch = 0;
+                    for (std::size_t i = 0; i < memory.size(); i += 4096) {
+                        touch = static_cast<unsigned char>(touch + static_cast<unsigned char>(memory[i]));
+                    }
                     std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                    volatile char tail = memory.back();
+                    (void)tail;
                     std::cout << 2 * x << std::endl;
                 }
                 """,
