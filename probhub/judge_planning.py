@@ -10,6 +10,30 @@ from .solutions import (
 )
 
 
+MAX_MULTI_PASS_ROUNDS = 16
+
+
+def configured_judge_type(config):
+    judge = config.get("judge")
+    value = str(judge.get("type", "standard")).strip().lower() if isinstance(judge, dict) else "standard"
+    return {"checker": "custom", "communication": "multi-pass"}.get(value, value)
+
+
+def multi_pass_options(judge):
+    options = judge.get("multi_pass")
+    if options is None:
+        options = {}
+    if not isinstance(options, dict):
+        raise ValueError("judge.multi_pass must be a mapping")
+    max_passes = options.get("max_passes", 2)
+    interactive = options.get("interactive", False)
+    if type(max_passes) is not int or not 2 <= max_passes <= MAX_MULTI_PASS_ROUNDS:
+        raise ValueError(f"judge.multi_pass.max_passes must be an integer between 2 and {MAX_MULTI_PASS_ROUNDS}")
+    if type(interactive) is not bool:
+        raise ValueError("judge.multi_pass.interactive must be a boolean")
+    return max_passes, interactive
+
+
 def collect_testcases(prob_dir, config=None):
     """Collect sample and secret cases in the stable local Judge order."""
     testcases = []

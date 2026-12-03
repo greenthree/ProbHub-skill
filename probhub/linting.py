@@ -15,6 +15,7 @@ from .calibration import evaluate_calibration, validate_calibration_config
 from .datagen import recipe_coverage, resolve_data_dir
 from .errors import ProbHubError
 from .hashing import files_under, hash_file, hash_paths
+from .judge_planning import configured_judge_type, multi_pass_options
 from .judge_qa import (
     evaluate_judge_qa_evidence,
     inspect_judge_qa,
@@ -137,7 +138,7 @@ def problem_source_paths(problem_dir, config, *, check=None):
     if statement_path:
         paths.append(statement_path)
     judge = config.get("judge") or {}
-    for key in ("validator", "checker", "interactor"):
+    for key in ("validator", "checker", "interactor", "output_validator"):
         if judge.get(key):
             path = _problem_relative_path(problem_dir, judge[key])
             if path:
@@ -321,10 +322,8 @@ def lint_problem(root, workspace, entry):
                 if re.search(re.escape(str(pattern)), parsed["raw"], re.IGNORECASE):
                     errors.append(f"forbidden pattern in statement: {pattern}")
     judge = config.get("judge") or {}
-    judge_type = str(judge.get("type", "standard")).strip().lower()
-    if judge_type == "checker":
-        judge_type = "custom"
-    if judge_type not in {"standard", "custom", "interactive"}:
+    judge_type = configured_judge_type(config)
+    if judge_type not in {"standard", "custom", "interactive", "multi-pass"}:
         errors.append(f"unsupported judge.type: {judge_type}")
     mutation_config = inspect_mutation_config(config)
     errors.extend(
@@ -386,6 +385,8 @@ def lint_problem(root, workspace, entry):
 
     checker = judge.get("checker")
     interactor = judge.get("interactor")
+    output_validator = judge.get("output_validator")
+    multi_pass_cfg = judge.get("multi_pass")
     if judge_type == "custom":
         if not checker:
             errors.append("judge.checker is required for custom judging")
@@ -400,6 +401,8 @@ def lint_problem(root, workspace, entry):
                 ))
         if interactor:
             errors.append("judge.interactor is only valid for interactive judging")
+        if output_validator:
+            errors.append("judge.output_validator requires judge.type: multi-pass")
     elif judge_type == "interactive":
         if not interactor:
             errors.append("judge.interactor is required for interactive judging")
@@ -414,6 +417,8 @@ def lint_problem(root, workspace, entry):
                 ))
         if checker:
             errors.append("judge.checker is not used for interactive judging")
+        if output_validator:
+            errors.append("judge.output_validator requires judge.type: multi-pass")
         interactive = judge.get("interactive") or {}
         if not isinstance(interactive, dict):
             errors.append("judge.interactive must be a mapping")
@@ -426,11 +431,49 @@ def lint_problem(root, workspace, entry):
                 not isinstance(transcript_limit, int) or transcript_limit < 0
             ):
                 errors.append("judge.interactive.transcript_limit must be a non-negative integer")
+    elif judge_type == "multi-pass":
+        if not output_validator:
+            errors.append("judge.output_validator is required for multi-pass judging")
+        else:
+            _, ov_reason = _problem_regular_file_path(problem_dir, output_validator)
+            if ov_reason:
+                errors.append(_configured_file_error(
+                    "judge.output_validator",
+                    output_validator,
+                    ov_reason,
+                    "output_validator",
+                ))
+        if checker:
+            errors.append("judge.checker is not used for multi-pass judging")
+        if interactor:
+            errors.append("judge.interactor is not used for multi-pass judging")
+        try:
+            _, mp_interactive = multi_pass_options(judge)
+        except ValueError as exc:
+            errors.append(str(exc))
+        else:
+            if mp_interactive:
+                interactive = judge.get("interactive") or {}
+                if not isinstance(interactive, dict):
+                    errors.append("judge.interactive must be a mapping")
+                else:
+                    idle_limit = interactive.get("idle_limit")
+                    if idle_limit is not None and (not isinstance(idle_limit, (int, float)) or idle_limit <= 0):
+                        errors.append("judge.interactive.idle_limit must be positive")
+                    transcript_limit = interactive.get("transcript_limit")
+                    if transcript_limit is not None and (
+                        not isinstance(transcript_limit, int) or transcript_limit < 0
+                    ):
+                        errors.append("judge.interactive.transcript_limit must be a non-negative integer")
     else:
         if checker:
             errors.append("judge.checker requires judge.type: custom")
         if interactor:
             errors.append("judge.interactor requires judge.type: interactive")
+        if output_validator:
+            errors.append("judge.output_validator requires judge.type: multi-pass")
+    if judge_type != "multi-pass" and multi_pass_cfg is not None:
+        errors.append("judge.multi_pass requires judge.type: multi-pass")
     judge_qa = inspect_judge_qa(problem_dir, config)
     errors.extend(
         f"[{diagnostic['code']}] {diagnostic['message']}"
@@ -454,8 +497,8 @@ def lint_problem(root, workspace, entry):
         if not isinstance(stress, dict):
             errors.append("stress must be a mapping")
         else:
-            if judge_type == "interactive":
-                errors.append("stress is not supported for interactive judging")
+            if judge_type in {"interactive", "multi-pass"}:
+                errors.append(f"stress is not supported for {judge_type} judging")
             generator = stress.get("generator")
             if not generator:
                 errors.append("stress.generator is required")

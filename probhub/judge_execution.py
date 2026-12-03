@@ -19,7 +19,7 @@ from .process_control import (
     VALIDATOR_TIMEOUT_SECONDS,
     run_managed_to_files,
 )
-from .special_judges import execute_interactive_session, run_checker_to_files
+from .special_judges import execute_interactive_session, execute_multi_pass_session, run_checker_to_files
 
 
 DEFAULT_TIME_LIMIT = 1.0
@@ -504,6 +504,62 @@ def run_interactive_testcase(
     )
 
 
+def run_multi_pass_testcase(
+    bin_path,
+    output_validator_bin,
+    in_file,
+    ans_file,
+    time_limit=DEFAULT_TIME_LIMIT,
+    memory_limit=DEFAULT_MEMORY_LIMIT,
+    max_passes=2,
+    interactive=False,
+    idle_limit=None,
+    transcript_limit=65536,
+    output_limit=DEFAULT_OUTPUT_LIMIT,
+    process_limit=DEFAULT_PROCESS_LIMIT,
+    *,
+    multi_pass_fn=execute_multi_pass_session,
+):
+    """Run an ICPC / DOMjudge Multi-Pass (batch or interactive) testcase."""
+    result = multi_pass_fn(
+        [bin_path],
+        [output_validator_bin],
+        in_file,
+        ans_file,
+        max_passes=max_passes,
+        interactive=interactive,
+        work_dir=os.path.dirname(bin_path),
+        time_limit=time_limit,
+        memory_limit_mb=memory_limit,
+        idle_limit=idle_limit,
+        transcript_limit=transcript_limit,
+        output_limit_bytes=int(output_limit * 1024 * 1024),
+        process_limit=process_limit,
+    )
+    details = {
+        "passes_executed": result.get("passes_executed"),
+        "output_bytes": result.get("output_bytes"),
+        "cleanup": result.get("cleanup"),
+        "transcript": result.get("transcript", []),
+        "transcript_truncated": result.get("transcript_truncated", False),
+        "termination_reason": result.get("termination_reason"),
+        "verdict": result.get("verdict"),
+        "execution_status": result.get("execution_status"),
+        "failure_kind": result.get("failure_kind"),
+        "actor": result.get("actor"),
+    }
+    if result.get("timeout_kind"):
+        details["timeout_kind"] = result["timeout_kind"]
+    return (
+        result.get("status") or "FAIL",
+        float(result.get("time") or 0.0),
+        result.get("memory"),
+        bool(result.get("memory_enforced")),
+        result.get("message") or "",
+        details,
+    )
+
+
 def run_testcase(
     bin_path,
     in_file,
@@ -517,10 +573,13 @@ def run_testcase(
     idle_limit=None,
     transcript_limit=65536,
     capture_sample_answer=False,
+    max_passes=2,
+    multi_pass_interactive=False,
     *,
     standard_fn=run_standard_testcase,
     custom_fn=run_custom_testcase,
     interactive_fn=run_interactive_testcase,
+    multi_pass_fn=run_multi_pass_testcase,
 ):
     if judge_type == "custom":
         return custom_fn(
@@ -542,6 +601,21 @@ def run_testcase(
             ans_file,
             time_limit,
             memory_limit,
+            idle_limit=idle_limit,
+            transcript_limit=transcript_limit,
+            output_limit=output_limit,
+            process_limit=process_limit,
+        )
+    if judge_type == "multi-pass":
+        return multi_pass_fn(
+            bin_path,
+            judge_bin,
+            in_file,
+            ans_file,
+            time_limit,
+            memory_limit,
+            max_passes=max_passes,
+            interactive=multi_pass_interactive,
             idle_limit=idle_limit,
             transcript_limit=transcript_limit,
             output_limit=output_limit,

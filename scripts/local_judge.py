@@ -40,7 +40,7 @@ from probhub import judge_planning as _judge_planning
 from probhub import judge_runtime as _judge_runtime
 from probhub.output_compare import compare_standard_output
 from probhub.problem_paths import ProblemPathError, resolve_problem_regular_file
-from probhub.special_judges import execute_interactive_session, run_checker_to_files
+from probhub.special_judges import execute_interactive_session, execute_multi_pass_session, run_checker_to_files
 from probhub.process_control import (
     DEFAULT_PROCESS_LIMIT,
     OutputBudgetError,
@@ -292,9 +292,7 @@ def discover_validator_source(prob_dir, config=None):
 
 
 def configured_judge_type(config=None):
-    config = _require_schema_config(config)
-    value = str(((config.get("judge") or {}).get("type", "standard"))).strip().lower()
-    return "custom" if value == "checker" else value
+    return _judge_planning.configured_judge_type(_require_schema_config(config))
 
 
 def discover_judge_source(prob_dir, config, key):
@@ -500,6 +498,36 @@ def run_interactive_testcase(
         interactive_fn=execute_interactive_session,
     )
 
+def run_multi_pass_testcase(
+    bin_path,
+    output_validator_bin,
+    in_file,
+    ans_file,
+    time_limit=DEFAULT_TIME_LIMIT,
+    memory_limit=DEFAULT_MEMORY_LIMIT,
+    max_passes=2,
+    interactive=False,
+    idle_limit=None,
+    transcript_limit=65536,
+    output_limit=DEFAULT_OUTPUT_LIMIT,
+    process_limit=DEFAULT_PROCESS_LIMIT,
+):
+    return _judge_execution.run_multi_pass_testcase(
+        bin_path,
+        output_validator_bin,
+        in_file,
+        ans_file,
+        time_limit,
+        memory_limit,
+        max_passes=max_passes,
+        interactive=interactive,
+        idle_limit=idle_limit,
+        transcript_limit=transcript_limit,
+        output_limit=output_limit,
+        process_limit=process_limit,
+        multi_pass_fn=execute_multi_pass_session,
+    )
+
 def run_testcase(
     bin_path,
     in_file,
@@ -513,6 +541,8 @@ def run_testcase(
     idle_limit=None,
     transcript_limit=65536,
     capture_sample_answer=False,
+    max_passes=2,
+    multi_pass_interactive=False,
 ):
     return _judge_execution.run_testcase(
         bin_path,
@@ -527,9 +557,12 @@ def run_testcase(
         idle_limit,
         transcript_limit,
         capture_sample_answer,
+        max_passes=max_passes,
+        multi_pass_interactive=multi_pass_interactive,
         standard_fn=run_standard_testcase,
         custom_fn=run_custom_testcase,
         interactive_fn=run_interactive_testcase,
+        multi_pass_fn=run_multi_pass_testcase,
     )
 
 def run_validator(val_bin, in_file, timeout=VALIDATOR_TIMEOUT_SECONDS):
@@ -709,18 +742,23 @@ def run_sample_check_mode(
     judge_options_fingerprint,
 ):
     sample_cases = [item for item in testcases if item.get("suite") == "sample"]
-    if judge_type == "interactive":
+    if judge_type in {"interactive", "multi-pass"}:
+        reason = (
+            "interactive answers are defined by the interactor protocol"
+            if judge_type == "interactive"
+            else "multi-pass answers are defined by the multi-pass output validator protocol"
+        )
         reporter.event(
             "sample_check",
             applicable=False,
             ok=True,
             judge_type=judge_type,
-            reason="interactive answers are defined by the interactor protocol",
+            reason=reason,
         )
         finish(
             reporter,
             True,
-            "sample answer consistency is not applicable to interactive problems",
+            f"sample answer consistency is not applicable to {judge_type} problems",
             0,
             "sample_check_not_applicable",
             applicable=False,
@@ -1049,6 +1087,13 @@ def _main_unlocked():
     reporter.text("=" * 50)
     judge_config = (config or {}).get("judge") or {}
     interactive_config = judge_config.get("interactive") or {}
+    max_passes, multi_pass_interactive = 2, False
+    if judge_type == "multi-pass":
+        try:
+            max_passes, multi_pass_interactive = _judge_planning.multi_pass_options(judge_config)
+        except ValueError as exc:
+            finish(reporter, False, str(exc), 1, "invalid_judge_config")
+    uses_interactive_pipes = judge_type == "interactive" or (judge_type == "multi-pass" and multi_pass_interactive)
     idle_limit = _safe_float(interactive_config.get("idle_limit"), min(time_limit, 2.0))
     idle_limit = max(idle_limit, 0.1)
     transcript_limit = max(_safe_int(interactive_config.get("transcript_limit"), 65536), 0)
@@ -1058,6 +1103,7 @@ def _main_unlocked():
         transcript_limit,
         output_limit,
         process_limit,
+        *((max_passes, multi_pass_interactive) if judge_type == "multi-pass" else ()),
     )
     reporter.event(
         "limits",
@@ -1066,8 +1112,10 @@ def _main_unlocked():
         output_limit=output_limit,
         process_limit=process_limit,
         judge_type=judge_type,
-        idle_limit=idle_limit if judge_type == "interactive" else None,
-        transcript_limit=transcript_limit if judge_type == "interactive" else None,
+        max_passes=max_passes if judge_type == "multi-pass" else None,
+        multi_pass_interactive=multi_pass_interactive if judge_type == "multi-pass" else None,
+        idle_limit=idle_limit if uses_interactive_pipes else None,
+        transcript_limit=transcript_limit if uses_interactive_pipes else None,
         platform=platform.system(),
         machine=platform.machine(),
         compiler=compiler_identity(),
@@ -1191,14 +1239,20 @@ def _main_unlocked():
             stderr=f"{validator_name} not found",
         )
 
-    if judge_type not in {"standard", "custom", "interactive"}:
+    if judge_type not in {"standard", "custom", "interactive", "multi-pass"}:
         finish(reporter, False, f"unsupported judge.type: {judge_type}", 1, "invalid_judge_type")
 
     judge_bin = None
     judge_identity = None
     judge_fingerprint = "standard-v2-ignore-line-trailing-whitespace"
-    if judge_type in {"custom", "interactive"}:
-        source_key = "checker" if judge_type == "custom" else "interactor"
+    if judge_type in {"custom", "interactive", "multi-pass"}:
+        source_key = (
+            "checker"
+            if judge_type == "custom"
+            else "interactor"
+            if judge_type == "interactive"
+            else "output_validator"
+        )
         judge_source = discover_judge_source(prob_dir, config, source_key)
         judge_name = display_problem_path(prob_dir, judge_source) if judge_source else source_key
         if not judge_source or not os.path.isfile(judge_source):
@@ -1357,7 +1411,7 @@ def _main_unlocked():
                     kind == "std"
                     and prog_name == first_accepted_program
                     and testcase.get("suite") == "sample"
-                    and judge_type != "interactive"
+                    and judge_type not in {"interactive", "multi-pass"}
                 )
 
                 key = testcase_cache_key(
@@ -1397,17 +1451,20 @@ def _main_unlocked():
                         idle_limit=idle_limit,
                         transcript_limit=transcript_limit,
                         capture_sample_answer=requires_sample_answer,
+                        max_passes=max_passes,
+                        multi_pass_interactive=multi_pass_interactive,
                     )
-                    save_case_result(
-                        cache,
-                        key,
-                        status,
-                        t,
-                        memory,
-                        memory_enforced,
-                        judge_message,
-                        judge_details,
-                    )
+                    if status != "FAIL":
+                        save_case_result(
+                            cache,
+                            key,
+                            status,
+                            t,
+                            memory,
+                            memory_enforced,
+                            judge_message,
+                            judge_details,
+                        )
                     cached = False
                 stats[status] += 1
                 reporter.event(
@@ -1428,6 +1485,7 @@ def _main_unlocked():
                     transcript_truncated=judge_details.get("transcript_truncated", False),
                     output_bytes=judge_details.get("output_bytes"),
                     termination_reason=judge_details.get("termination_reason"),
+                    passes_executed=judge_details.get("passes_executed"),
                     verdict=judge_details.get("verdict"),
                     execution_status=judge_details.get("execution_status"),
                     failure_kind=judge_details.get("failure_kind"),
@@ -1476,7 +1534,7 @@ def _main_unlocked():
                             program=prog_name,
                             case=testcase["case"],
                         )
-                if judge_type == "interactive" and judge_details.get("transcript"):
+                if uses_interactive_pipes and judge_details.get("transcript"):
                     reporter.event(
                         "transcript",
                         kind=kind,
@@ -1533,7 +1591,7 @@ def _main_unlocked():
                 if matched is None:
                     continue
                 if resource_status == "TLE":
-                    if judge_type == "interactive":
+                    if judge_type in {"interactive", "multi-pass"}:
                         resource_kills.append({
                             "status": "TLE",
                             "case": matched.get("case"),
@@ -1544,7 +1602,7 @@ def _main_unlocked():
                             "evidence_kind": "unavailable",
                             "supported": False,
                             "censored": True,
-                            "reason": "interactive probe requires the interactor harness",
+                            "reason": f"{judge_type} probe requires the judge harness",
                             "required_ratio": policy["expected_tle_time_multiplier"],
                         })
                     else:

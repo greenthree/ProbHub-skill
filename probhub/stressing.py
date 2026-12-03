@@ -16,6 +16,7 @@ from pathlib import Path
 from .build_lock import workspace_build_lock
 from .errors import ProbHubError
 from .io import normalize_newlines, read_yaml, write_json, write_yaml
+from .judge_planning import configured_judge_type
 from .output_compare import compare_standard_output
 from .process_control import (
     DEFAULT_PROCESS_LIMIT,
@@ -75,11 +76,6 @@ def _first_solution(config, key):
     return None
 
 
-def _judge_type(config):
-    value = str(((config.get("judge") or {}).get("type", "standard"))).strip().lower()
-    return "custom" if value == "checker" else value
-
-
 def _resolve_problem_file(problem_dir, value, label):
     if not value:
         raise ProbHubError(f"stress.{label} is required")
@@ -95,12 +91,12 @@ def _resolve_problem_file(problem_dir, value, label):
 
 
 def _stress_config(problem_dir, config, against=None):
+    judge_type = configured_judge_type(config)
+    if judge_type not in {"standard", "custom"}:
+        raise ProbHubError(f"probhub stress does not support {judge_type} judging")
     stress = config.get("stress")
     if not isinstance(stress, dict):
         raise ProbHubError("stress configuration is required in probhub.yaml")
-    judge_type = _judge_type(config)
-    if judge_type == "interactive":
-        raise ProbHubError("probhub stress does not support interactive judging")
     generator_rel = stress.get("generator")
     accepted_rel = stress.get("accepted") or _first_solution(config, "accepted")
     if against is not None:

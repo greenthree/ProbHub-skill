@@ -125,6 +125,8 @@ probhub new L05 --name "新题"
 probhub new L05 --name "新题" --directory problems/L05
 probhub new L06 --name "构造题" --judge custom
 probhub new L07 --name "交互题" --judge interactive
+probhub new L08 --name "通信题" --judge multi-pass
+probhub new L09 --name "交互通信题" --judge multi-pass-interactive
 ```
 
 骨架是一道完整可工作的 A+B 示例题：lint 零错误，`judge` 开箱即 `all_expectations_met`；作者在保留结构的前提下替换为正式内容。生成：
@@ -150,7 +152,7 @@ probhub new L07 --name "交互题" --judge interactive
 
 要点：
 
-- `--judge` 可选 `standard`（默认）、`custom`、`interactive`；custom 附 Checker 骨架，interactive 附 Interactor 骨架并使用带刷新的标程模板。
+- `--judge` 可选 `standard`（默认）、`custom`、`interactive`、`multi-pass`、`multi-pass-interactive`。后两者附多轮标程和 Output Validator，见 [轮次协议](checker-interactor.md#multi-pass-通信题含轮内交互)。
 - `std2.cpp` 不只是更换 I/O：它用异或与进位迭代实现加法，并在第二 accepted 上声明 `independence.from/basis/note`，示范真正的交叉实现证据。
 - standard/custom 的 `random01` 使用固定参数的真实生成 recipe，`overflow01` 以 `manual: true` 登记；脚手架因此可以直接演示 `probhub gen --apply` 的 Generator → Validator → accepted 闭环，同时保持 recipe 覆盖完整、lint 无 warning。interactive 的答案由 Interactor 协议定义，不支持 `gen`，两个测试点均显式登记为 manual。
 - `solutions.brute` 初始为空：judge 对已登记的 brute 默认要求至少一个 TLE/MLE/OLE，脚手架数据尚无 brute-killer，实现真实暴力并准备击杀数据后再登记。
@@ -180,7 +182,7 @@ probhub gen L05 --case max01    # 只处理指定配方（可重复）
 - `manual: true` 的测试点不被触碰；文件缺失时 gen 与 lint 都给 warning。
 - 数据目录（`data.sample_dir`/`data.secret_dir`）必须位于题目目录内，lint 与 gen 都会拒绝越界路径；case 名大小写不敏感（防 Windows 文件塌缩）。
 - 生成器/Validator 单次运行默认 60s 超时（`data.gen_tool_timeout` 可覆盖，≤3600s）；进程数遵循 `limits.processes`。
-- 交互题（`judge.type: interactive`）不支持 `gen`：答案由 Interactor 协议定义，不能靠把输入喂给 accepted 产生（报 `gen_unsupported`）。
+- 交互题和通信题（`interactive`、`multi-pass`）不支持 `gen`：答案由评测协议定义，不能靠把输入喂给 accepted 单次运行产生（报 `gen_unsupported`）。
 - 生成证据（generator/args/输入与答案哈希）写入本地 `.probhub/gen-manifest.json`，属本地产物不提交。`--case` 局部运行按 case 合并进既有 manifest，不影响其他 case 的记录；配方被删除的 case 在下次 `--apply` 时从 manifest 移除。
 - 没有配方的 secret 测试点由 lint 以 warning 报告；数据职责、错解击杀和资源校准由 [`mistake-taxonomy.md`](mistake-taxonomy.md) 的覆盖规则以及实际 Judge 证据审查，不以统一文件数量代替覆盖质量。
 - accepted 改动后重跑 `gen`：plan 会把所有答案变化列为 `changed` 并给出新旧哈希——先审阅差异再 `--apply`。
@@ -524,7 +526,7 @@ stress:
 
 - `judge.type: standard`：accepted 是期望输出，brute 是实际输出；忽略整个输出首尾空白和每行末尾空格/Tab，其余严格。
 - `judge.type: custom`：accepted 输出作为 jury answer，brute 输出作为 contestant output，使用 `judge.checker` 和现有 DOMjudge/testlib 协议。
-- `judge.type: interactive`：暂不支持，lint 和命令都会失败。
+- `judge.type: interactive`、`multi-pass`：暂不支持，lint 和命令都会拒绝。
 
 示例：
 

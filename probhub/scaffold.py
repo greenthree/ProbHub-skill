@@ -8,7 +8,7 @@ and an implementation-level wrong solution killed by a targeted
 the structure.
 """
 
-JUDGE_TYPES = ("standard", "custom", "interactive")
+JUDGE_TYPES = ("standard", "custom", "interactive", "multi-pass", "multi-pass-interactive")
 
 _STATEMENT = """# {name}
 
@@ -259,25 +259,409 @@ _DATA_FILES = {
 }
 
 
+_MULTI_PASS_STATEMENT = """# {name}
+
+## 题目描述
+
+这是两轮通信题。每轮重新启动同一份程序。第一轮知道两个整数 $a,b$，可以把一个有符号 64 位整数传给第二轮。第二轮只收到这个整数，必须还原原来的 $a+b$。
+
+## 输入格式
+
+第一轮输入一行 $a,b$，两者都在 $[-2\\times 10^9,2\\times 10^9]$ 内。第二轮第一行是 second，第二行是第一轮输出的整数。
+
+## 输出格式
+
+第一轮输出一个有符号 64 位整数。第二轮输出一行 $a+b$，然后退出。
+
+## 提示
+
+下方样例展示第一轮数据与最终答案。对样例输入 1 2，若第一轮输出 3，第二轮程序会读到两行：second 和 3。
+"""
+
+_MULTI_PASS_INTERACTIVE_STATEMENT = """# {name}
+
+## 题目描述
+
+这是两轮交互通信题。每轮都重新启动同一份程序。第一轮知道 $a,b$，可以给第二轮传一个有符号 64 位整数 $h$。第二轮要交互求出原来的 $a+b$。
+
+## 输入格式
+
+每轮先读取一行阶段名。第一轮为 first，下一行是两个整数 $a,b$，范围均为 $[-2\\times 10^9,2\\times 10^9]$。第二轮为 second，下一行是第一轮传来的 $h$。
+
+## 输出格式
+
+第一轮输出一行 $h$，刷新输出后退出。第二轮最多可查询 10 次：输出一行 ? y（$y$ 是有符号 64 位整数），刷新后读取一个整数。若 $a+b$ 小于、等于、大于 $y$，依次返回 0、1、2。完成时输出一行 ! x，其中 $x=a+b$，刷新后立即退出，这不占查询次数。读到 -1 或 EOF 时立即退出，不再输出。
+
+## 提示
+
+下方样例展示原始数据与最终答案。例如原始数据为 1 2，第一轮可传 3；第二轮收到 second 和 3 后，可直接发送 ! 3。
+"""
+
+_STD_MULTI_PASS = r"""#include <iostream>
+#include <string>
+
+int main() {
+    std::ios::sync_with_stdio(false);
+    std::cin.tie(nullptr);
+    std::string tok;
+    if (!(std::cin >> tok)) return 0;
+    if (tok == "second") {
+        long long h;
+        std::cin >> h;
+        std::cout << h << "\n";
+    } else {
+        long long a = std::stoll(tok), b;
+        std::cin >> b;
+        std::cout << (a + b) << "\n";
+    }
+    return 0;
+}
+"""
+
+_STD2_MULTI_PASS = r"""#include <cstdint>
+#include <cstring>
+#include <iostream>
+#include <string>
+
+long long bitwise_add(long long a, long long b) {
+    std::uint64_t x, y;
+    std::memcpy(&x, &a, sizeof(x));
+    std::memcpy(&y, &b, sizeof(y));
+    while (y != 0) {
+        std::uint64_t carry = (x & y) << 1;
+        x ^= y;
+        y = carry;
+    }
+    long long result;
+    std::memcpy(&result, &x, sizeof(result));
+    return result;
+}
+
+int main() {
+    std::ios::sync_with_stdio(false);
+    std::cin.tie(nullptr);
+    std::string tok;
+    if (!(std::cin >> tok)) return 0;
+    if (tok == "second") {
+        long long h;
+        std::cin >> h;
+        std::cout << h << "\n";
+    } else {
+        long long a = std::stoll(tok), b;
+        std::cin >> b;
+        std::cout << bitwise_add(a, b) << "\n";
+    }
+    return 0;
+}
+"""
+
+_WRONG_MULTI_PASS = r"""#include <iostream>
+#include <string>
+
+int main() {
+    std::string tok;
+    if (!(std::cin >> tok)) return 0;
+    if (tok == "second") {
+        long long h;
+        std::cin >> h;
+        std::cout << h << "\n";
+    } else {
+        long long a = std::stoll(tok), b;
+        std::cin >> b;
+        std::cout << (a - b) << "\n";
+    }
+    return 0;
+}
+"""
+
+_WRONG2_MULTI_PASS = r"""#include <iostream>
+#include <string>
+
+int main() {
+    std::string tok;
+    if (!(std::cin >> tok)) return 0;
+    if (tok == "second") {
+        long long h;
+        std::cin >> h;
+        std::cout << h << "\n";
+    } else {
+        long long a = std::stoll(tok), b;
+        std::cin >> b;
+        int sum = static_cast<int>(a + b);
+        std::cout << sum << "\n";
+    }
+    return 0;
+}
+"""
+
+_OUTPUT_VALIDATOR_MULTI_PASS = r"""#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <string>
+
+// ICPC / DOMjudge Multi-Pass Output Validator 示例（退出码 42=AC/继续，43=WA）。
+static const int EXIT_AC = 42;
+static const int EXIT_WA = 43;
+
+int main(int argc, char* argv[]) {
+    if (argc < 4) return 1;
+    std::string passInPath = argv[1];
+    std::string feedbackDir = argv[3];
+    if (!feedbackDir.empty() && feedbackDir.back() != '/' && feedbackDir.back() != '\\') {
+        feedbackDir.push_back('/');
+    }
+    std::string statePath = feedbackDir + "state.txt";
+    std::ifstream stateIn(statePath);
+    if (!stateIn.good()) {
+        std::ifstream fin(passInPath);
+        long long a, b, h;
+        if (!(fin >> a >> b)) return 1;
+        if (!(std::cin >> h)) {
+            std::ofstream(feedbackDir + "judgemessage.txt") << "Pass 1: missing output\n";
+            return EXIT_WA;
+        }
+        std::ofstream(statePath) << a << " " << b << "\n";
+        std::ofstream(feedbackDir + "nextpass.in") << "second\n" << h << "\n";
+        return EXIT_AC;
+    }
+    long long a, b, ans;
+    if (!(stateIn >> a >> b)) return 1;
+    if (!(std::cin >> ans)) {
+        std::ofstream(feedbackDir + "judgemessage.txt") << "Pass 2: missing output\n";
+        return EXIT_WA;
+    }
+    if (ans != a + b) {
+        std::ofstream(feedbackDir + "judgemessage.txt")
+            << "Pass 2: expected " << (a + b) << ", got " << ans << "\n";
+        return EXIT_WA;
+    }
+    return EXIT_AC;
+}
+"""
+
+_STD_MULTI_PASS_INTERACTIVE = r"""#include <iostream>
+#include <string>
+
+int main() {
+    std::ios::sync_with_stdio(false);
+    std::cin.tie(nullptr);
+    std::string phase;
+    if (!(std::cin >> phase)) return 0;
+    if (phase == "first") {
+        long long a, b;
+        std::cin >> a >> b;
+        std::cout << (a + b) << std::endl;
+    } else {
+        long long h;
+        std::cin >> h;
+        std::cout << "? " << h << std::endl;
+        int cmp;
+        if (!(std::cin >> cmp) || cmp == -1) return 0;
+        std::cout << "! " << h << std::endl;
+    }
+    return 0;
+}
+"""
+
+_STD2_MULTI_PASS_INTERACTIVE = r"""#include <cstdint>
+#include <cstring>
+#include <iostream>
+#include <string>
+
+long long bitwise_add(long long a, long long b) {
+    std::uint64_t x, y;
+    std::memcpy(&x, &a, sizeof(x));
+    std::memcpy(&y, &b, sizeof(y));
+    while (y != 0) {
+        std::uint64_t carry = (x & y) << 1;
+        x ^= y;
+        y = carry;
+    }
+    long long result;
+    std::memcpy(&result, &x, sizeof(result));
+    return result;
+}
+
+int main() {
+    std::ios::sync_with_stdio(false);
+    std::cin.tie(nullptr);
+    std::string phase;
+    if (!(std::cin >> phase)) return 0;
+    if (phase == "first") {
+        long long a, b;
+        std::cin >> a >> b;
+        std::cout << bitwise_add(a, b) << std::endl;
+    } else {
+        long long h;
+        std::cin >> h;
+        std::cout << "? " << h << std::endl;
+        int cmp;
+        if (!(std::cin >> cmp) || cmp == -1) return 0;
+        std::cout << "! " << h << std::endl;
+    }
+    return 0;
+}
+"""
+
+_WRONG_MULTI_PASS_INTERACTIVE = r"""#include <iostream>
+#include <string>
+
+int main() {
+    std::string phase;
+    if (!(std::cin >> phase)) return 0;
+    if (phase == "first") {
+        long long a, b;
+        std::cin >> a >> b;
+        std::cout << (a - b) << std::endl;
+    } else {
+        long long h;
+        std::cin >> h;
+        std::cout << "! " << h << std::endl;
+    }
+    return 0;
+}
+"""
+
+_WRONG2_MULTI_PASS_INTERACTIVE = r"""#include <iostream>
+#include <string>
+
+int main() {
+    std::string phase;
+    if (!(std::cin >> phase)) return 0;
+    if (phase == "first") {
+        long long a, b;
+        std::cin >> a >> b;
+        int sum = static_cast<int>(a + b);
+        std::cout << sum << std::endl;
+    } else {
+        long long h;
+        std::cin >> h;
+        std::cout << "! " << h << std::endl;
+    }
+    return 0;
+}
+"""
+
+_OUTPUT_VALIDATOR_MULTI_PASS_INTERACTIVE = r"""#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <string>
+
+// ICPC / DOMjudge Multi-Pass + Interactive Output Validator 示例（退出码 42=AC/继续，43=WA）。
+static const int EXIT_AC = 42;
+static const int EXIT_WA = 43;
+
+int main(int argc, char* argv[]) {
+    std::ios::sync_with_stdio(false);
+    std::cin.tie(nullptr);
+    if (argc < 4) return 1;
+    std::string passInPath = argv[1];
+    std::string feedbackDir = argv[3];
+    if (!feedbackDir.empty() && feedbackDir.back() != '/' && feedbackDir.back() != '\\') {
+        feedbackDir.push_back('/');
+    }
+    std::string statePath = feedbackDir + "state.txt";
+    std::ifstream stateIn(statePath);
+    if (!stateIn.good()) {
+        std::ifstream fin(passInPath);
+        long long a, b, h;
+        if (!(fin >> a >> b)) return 1;
+        std::cout << "first\n" << a << " " << b << "\n" << std::flush;
+        if (!(std::cin >> h)) {
+            std::ofstream(feedbackDir + "judgemessage.txt") << "Pass 1: missing hint\n";
+            return EXIT_WA;
+        }
+        std::ofstream(statePath) << a << " " << b << " " << h << "\n";
+        std::ofstream(feedbackDir + "nextpass.in") << h << "\n";
+        return EXIT_AC;
+    }
+    long long a, b, h;
+    if (!(stateIn >> a >> b >> h)) return 1;
+    long long target = a + b;
+    std::cout << "second\n" << h << "\n" << std::flush;
+    int queries = 0;
+    std::string op;
+    while (std::cin >> op) {
+        if (op == "?") {
+            long long y;
+            if (!(std::cin >> y) || ++queries > 10) {
+                std::cout << -1 << "\n" << std::flush;
+                std::ofstream(feedbackDir + "judgemessage.txt") << "Pass 2: invalid or excess query\n";
+                return EXIT_WA;
+            }
+            int cmp = (target < y) ? 0 : (target == y ? 1 : 2);
+            std::cout << cmp << "\n" << std::flush;
+        } else if (op == "!") {
+            long long ans;
+            if (!(std::cin >> ans) || ans != target) {
+                std::ofstream(feedbackDir + "judgemessage.txt") << "Pass 2: wrong final answer\n";
+                return EXIT_WA;
+            }
+            return EXIT_AC;
+        } else {
+            std::cout << -1 << "\n" << std::flush;
+            std::ofstream(feedbackDir + "judgemessage.txt") << "Pass 2: unknown command\n";
+            return EXIT_WA;
+        }
+    }
+    std::ofstream(feedbackDir + "judgemessage.txt") << "Pass 2: unexpected EOF\n";
+    return EXIT_WA;
+}
+"""
+
 def scaffold_files(name, judge_type):
     """Return {relative_path: content} for a new problem directory."""
     if judge_type not in JUDGE_TYPES:
         raise ValueError(f"unsupported judge type: {judge_type}")
     interactive = judge_type == "interactive"
+    multi_pass = judge_type == "multi-pass"
+    multi_pass_interactive = judge_type == "multi-pass-interactive"
+    if multi_pass_interactive:
+        statement = _MULTI_PASS_INTERACTIVE_STATEMENT
+        std_src = _STD_MULTI_PASS_INTERACTIVE
+        std2_src = _STD2_MULTI_PASS_INTERACTIVE
+        brute_src = _STD_MULTI_PASS_INTERACTIVE
+        wrong_src = _WRONG_MULTI_PASS_INTERACTIVE
+        wrong2_src = _WRONG2_MULTI_PASS_INTERACTIVE
+    elif multi_pass:
+        statement = _MULTI_PASS_STATEMENT
+        std_src = _STD_MULTI_PASS
+        std2_src = _STD2_MULTI_PASS
+        brute_src = _STD_MULTI_PASS
+        wrong_src = _WRONG_MULTI_PASS
+        wrong2_src = _WRONG2_MULTI_PASS
+    elif interactive:
+        statement = _STATEMENT
+        std_src = _STD_INTERACTIVE
+        std2_src = _STD2_INTERACTIVE
+        brute_src = _BRUTE_INTERACTIVE
+        wrong_src = _WRONG_INTERACTIVE
+        wrong2_src = _WRONG2_INTERACTIVE
+    else:
+        statement = _STATEMENT
+        std_src = _STD_BATCH
+        std2_src = _STD2_BATCH
+        brute_src = _BRUTE_BATCH
+        wrong_src = _WRONG_BATCH
+        wrong2_src = _WRONG2_BATCH
     files = {
-        "problem.md": _STATEMENT.format(name=name),
+        "problem.md": statement.format(name=name),
         "code/validator.cpp": _VALIDATOR,
-        "code/std.cpp": _STD_INTERACTIVE if interactive else _STD_BATCH,
-        "code/std2.cpp": _STD2_INTERACTIVE if interactive else _STD2_BATCH,
-        "code/brute.cpp": _BRUTE_INTERACTIVE if interactive else _BRUTE_BATCH,
-        "code/wrong.cpp": _WRONG_INTERACTIVE if interactive else _WRONG_BATCH,
-        "code/wrong2.cpp": _WRONG2_INTERACTIVE if interactive else _WRONG2_BATCH,
+        "code/std.cpp": std_src,
+        "code/std2.cpp": std2_src,
+        "code/brute.cpp": brute_src,
+        "code/wrong.cpp": wrong_src,
+        "code/wrong2.cpp": wrong2_src,
         "code/inmaker.cpp": _INMAKER,
     }
     if judge_type == "custom":
         files["code/checker.cpp"] = _CHECKER
     if interactive:
         files["code/interactor.cpp"] = _INTERACTOR
+    if multi_pass:
+        files["code/output_validator.cpp"] = _OUTPUT_VALIDATOR_MULTI_PASS
+    if multi_pass_interactive:
+        files["code/output_validator.cpp"] = _OUTPUT_VALIDATOR_MULTI_PASS_INTERACTIVE
     files.update(_DATA_FILES)
     return files
 
@@ -286,11 +670,19 @@ def scaffold_config(problem_id, name, judge_type):
     """Return the probhub.yaml payload matching scaffold_files."""
     if judge_type not in JUDGE_TYPES:
         raise ValueError(f"unsupported judge type: {judge_type}")
-    judge = {"type": judge_type, "validator": "code/validator.cpp"}
+    is_mp = judge_type in {"multi-pass", "multi-pass-interactive"}
+    canonical_type = "multi-pass" if is_mp else judge_type
+    judge = {"type": canonical_type, "validator": "code/validator.cpp"}
     if judge_type == "custom":
         judge["checker"] = "code/checker.cpp"
     if judge_type == "interactive":
         judge["interactor"] = "code/interactor.cpp"
+    if is_mp:
+        judge["output_validator"] = "code/output_validator.cpp"
+        judge["multi_pass"] = {
+            "max_passes": 2,
+            "interactive": judge_type == "multi-pass-interactive",
+        }
     return {
         "schema_version": 1,
         "id": problem_id,
@@ -340,7 +732,7 @@ def scaffold_config(problem_id, name, judge_type):
                     {"case": "random01", "manual": True},
                     {"case": "overflow01", "manual": True},
                 ]
-                if judge_type == "interactive"
+                if judge_type in {"interactive", "multi-pass", "multi-pass-interactive"}
                 else [
                     {
                         "case": "random01",

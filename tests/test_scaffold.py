@@ -173,7 +173,13 @@ class ScaffoldTests(unittest.TestCase):
                     judge_type == "interactive",
                 )
                 _, config = load_problem(root, {"id": problem_id, "directory": problem_id})
-                self.assertEqual(config["judge"]["type"], judge_type)
+                expected_type = "multi-pass" if judge_type == "multi-pass-interactive" else judge_type
+                self.assertEqual(config["judge"]["type"], expected_type)
+                if judge_type in {"multi-pass", "multi-pass-interactive"}:
+                    self.assertEqual(
+                        config["judge"]["multi_pass"]["interactive"],
+                        judge_type == "multi-pass-interactive",
+                    )
                 self.assertEqual(
                     [entry["file"] for entry in config["solutions"]["accepted"]],
                     ["code/std.cpp", "code/std2.cpp"],
@@ -198,7 +204,7 @@ class ScaffoldTests(unittest.TestCase):
                 self.assertEqual(config["data"]["groups"][0]["name"], "overflow")
                 expected_random_recipe = (
                     {"case": "random01", "manual": True}
-                    if judge_type == "interactive"
+                    if judge_type in {"interactive", "multi-pass", "multi-pass-interactive"}
                     else {
                         "case": "random01",
                         "generator": "code/inmaker.cpp",
