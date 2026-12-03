@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-03
+
+- 新增通信题（Multi-Pass）支持（PR #136）：支持离线多轮 `multi-pass` 与轮内交互多轮 `multi-pass-interactive` 两种题型的脚手架生成（`probhub new`）、Schema 与静态检查（`lint`）、共享资源/输出/清理边界下的本地评测（`judge`）、DOMjudge 导出与带 PDF 的深度验包（`verify-package`）。通信题暂不支持 `gen`、`stress` 与 `judge-qa`。
+- 安全与 CI 基线修复（PR #137）：将 `pypdf` 升级至 `6.21.4` 并刷新跨平台 wheel SHA-256 哈希锁（`requirements.lock`）以消除已知依赖漏洞；将 `ubuntu-distro-python-install` 固定到 `ubuntu-24.04` 以保留真实的 PEP 668 系统 Python 验证；修复 Linux 交互峰值内存回归测试在 GCC `-O2` 下的死分配消除问题。
+
+升级提示：现有题目规范源无需迁移。因 `pypdf` 版本升级，构建指纹 `builder_fingerprint.pypdf_version` 发生变化，已有 PDF/ZIP 产物可能显示 stale，建议重新执行验证与正式构建。本地进程控制仍为资源约束与可观察后代清理，不是强安全容器。
+
 ## [0.7.2] - 2026-10-29
 
 - Windows 后代快照在打开进程前核对创建时间，排除父 PID 复用留下的旧关系；根身份直接复制原始进程句柄，避免快速退出后的重新打开竞态。
