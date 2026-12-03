@@ -144,6 +144,22 @@ class WorkflowSecurityTests(unittest.TestCase):
             "matrix.shard == 'execution'",
         )
 
+    def test_ubuntu_distro_python_install_keeps_pep668_distro_python_scenario(self):
+        ci = _load_workflow("ci.yml")
+        job = ci["jobs"]["ubuntu-distro-python-install"]
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
+        self.assertFalse(
+            any(
+                str(step.get("uses", "")).startswith("actions/setup-python")
+                for step in job["steps"]
+                if isinstance(step, dict)
+            )
+        )
+        runs = "\n".join(_step_runs(job))
+        self.assertIn("EXTERNALLY-MANAGED", runs)
+        self.assertIn("PYTHON=/usr/bin/python3", runs)
+        self.assertIn("PROBHUB_ALLOW_SYSTEM_PYTHON=1", runs)
+
 
 if __name__ == "__main__":
     unittest.main()
