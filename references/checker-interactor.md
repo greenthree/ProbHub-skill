@@ -276,3 +276,40 @@ Interactor 可以采用以下策略，但选择必须服务于题面承诺，而
 ### 三方一致性
 
 题面写了什么，Validator/Checker/Interactor 就按什么判。误差题的题面表述、Checker 误差实现与样例解释必须一致；几何题的题面范围、判定标准与数据设计必须一起收口，不要让题面允许出现危险边界而 Checker 靠宽松 `eps` 蒙混。错法枚举与配套数据设计见 `references/mistake-taxonomy.md`。
+
+## Multi-Pass 通信题（含轮内交互）
+
+Multi-Pass 可让同一份选手程序在同一个测试点被多次重新启动。离线模式每轮通过文件提供输入并收集输出；轮内交互模式每轮都通过双向管道通信，可在某一轮只交换一次提示。
+
+### 创建脚手架
+
+```bash
+# 纯多轮通信题（每轮离线读写）
+probhub new P1 --judge multi-pass
+
+# 轮内交互多轮通信题（如第一轮编码提示，第二轮实时双向交互）
+probhub new P2 --judge multi-pass-interactive
+```
+
+### `probhub.yaml` 配置
+
+```yaml
+judge:
+  type: multi-pass # 也兼容 communication 别名
+  validator: code/validator.cpp
+  output_validator: code/output_validator.cpp
+  multi_pass:
+    max_passes: 2 # 整数 2..16，默认 2
+    interactive: false # true 时启用轮内双向管道交互
+  interactive: # 仅 multi_pass.interactive: true 时生效
+    idle_limit: 2.0
+    transcript_limit: 65536
+```
+
+### Output Validator 协议要点
+- **命令行参数**：`<pass.in> <case.ans> <feedbackdir>`；`nextpass.in` 会被消费为下一轮输入，其余 feedback 文件在同测试点各轮间保留。
+- **退出码**：本地按严格 Multi-Pass 协议判定：`42` 表示通过或进入下一轮，`43` 表示 Wrong Answer；其他退出码（含 `0`）或携带 `nextpass.in` 退出 `43` 均判为 `FAIL`。不能据此推定每个 DOMjudge 版本都会以同样的方式报告协议异常。
+- **推进下一轮**：退出 `42` 且写入 `feedbackdir/nextpass.in` 时进入下一轮；未写入 `nextpass.in` 则立即判 `AC`；达到 `max_passes` 仍写入 `nextpass.in` 判 `FAIL`。
+- **本地资源边界**：Output Validator 写出的 `nextpass.in` 和持久 feedback 文件合并计入官方工具的诊断预算；超限和清理失败属于基础设施错误。交互 transcript 在同一测试点的全部轮次共享一份限额。
+- **DOMjudge 打包**：按 DOMjudge 9.0.2 导入规则，离线模式写入 `validation: custom multi-pass`；交互模式写入 `type: pass-fail interactive multi-pass`，不设置会覆盖交互模式的 `validation`。两者都写入 `limits.validation_passes`，并将 `judge.output_validator` 复制至 `output_validators/validate/validate.cpp`。本地验包不是目标 DOMjudge 的实际导入和评测证据。
+- **验证范围**：现阶段通过 `judge` 执行多轮测试。`sample-check` 的单进程答案对账不适用；`gen`、`stress` 和 `judge-qa` 不支持通信题。题面仍需写明每轮的输入、输出、查询次数和终止规则，并在目标 DOMjudge 上校准和试评。

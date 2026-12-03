@@ -183,6 +183,8 @@ judge:
 
 `validator` 始终校验输入。`checker` 和 `interactor` 使用 ProbHub 附带的 DOMjudge/testlib 协议；完整参数、退出状态与模板见 `references/checker-interactor.md`。Core 会从规范源码生成 `output_validators/validate/validate.cpp` 和 `testlib.h`，不得手工维护生成目录。
 
+通信题使用 `judge.type: multi-pass`（也接受 `communication`），并设置 `judge.output_validator: code/output_validator.cpp`。`judge.multi_pass.max_passes` 是 2–16 的整数，默认 2；`judge.multi_pass.interactive` 是布尔值，默认 `false`。设为 `true` 时可用 `judge.interactive.idle_limit` 和 `transcript_limit`。不能同时配置 `judge.checker`、`judge.interactor` 或 `stress`。两种脚手架和轮次协议见 [Checker / Interactor 指南](checker-interactor.md#multi-pass-通信题含轮内交互)。
+
 ### Judge QA Schema v1
 
 `judge.qa` 是 custom/interactive 题的可选题目级主动测试配置。standard 题不能配置它；未配置的旧题保持兼容，但新 custom/interactive 题在 Agent 交付前必须配置并通过 Judge QA。所有 QA 路径都必须是题目目录内的普通非符号链接文件，fixture 按原始字节参与 `fixture_hash`。

@@ -3,6 +3,7 @@ import re
 import unicodedata
 from pathlib import Path, PurePosixPath
 
+from .judge_planning import configured_judge_type as _normalise_judge_type
 from .judge_qa_evidence import (
     evaluate_judge_qa_evidence,
     validate_judge_qa_evidence_document,
@@ -34,14 +35,6 @@ _PATH_REASON_CODES = {
     "missing": "judge_qa_fixture_path_missing",
     "non_regular": "judge_qa_fixture_path_non_regular",
 }
-
-
-def _normalise_judge_type(config):
-    judge = config.get("judge")
-    if not isinstance(judge, dict):
-        return "standard"
-    value = str(judge.get("type", "standard")).strip().lower()
-    return "custom" if value == "checker" else value
 
 
 def _fold_id(value):

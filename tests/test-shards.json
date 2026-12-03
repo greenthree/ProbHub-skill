@@ -42,6 +42,7 @@
         "test_judging.py",
         "test_local_judge_layout.py",
         "test_local_judge_protocol.py",
+        "test_multi_pass.py",
         "test_process_control.py",
         "test_special_judges.py",
         "test_standard_output.py",

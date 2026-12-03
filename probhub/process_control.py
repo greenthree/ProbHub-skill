@@ -1503,6 +1503,7 @@ def wait_managed(
     output_paths=(),
     optional_output_paths=(),
     output_limit_bytes=None,
+    additional_output_bytes=None,
     poll_interval=DEFAULT_POLL_INTERVAL,
     cancel_check=None,
 ):
@@ -1522,6 +1523,19 @@ def wait_managed(
     output_paths = tuple(output_paths or ())
     optional_output_paths = tuple(optional_output_paths or ())
     all_output_paths = (*output_paths, *optional_output_paths)
+
+    def observe_output():
+        nonlocal reason, message
+        files_bytes = _files_size(output_paths, optional_output_paths)
+        extra_bytes = 0
+        if additional_output_bytes is not None:
+            try:
+                extra_bytes = additional_output_bytes()
+            except OutputBudgetError as exc:
+                if reason not in {PROCESS_CLEANUP_FAILED, "output_control_error"}:
+                    reason, message = "output_control_error", str(exc)
+        return files_bytes, extra_bytes
+
     try:
         while managed.proc.poll() is None:
             now = time.perf_counter()
@@ -1546,11 +1560,13 @@ def wait_managed(
             ):
                 reason, message = "process_limit", "process limit exceeded"
                 break
-            if output_limit_bytes is not None and _files_size(
-                output_paths, optional_output_paths
-            ) > int(output_limit_bytes):
-                reason, message = "output_limit", "output limit exceeded"
-                break
+            if output_limit_bytes is not None:
+                observed_output_bytes = sum(observe_output())
+                if reason == "output_control_error":
+                    break
+                if observed_output_bytes > int(output_limit_bytes):
+                    reason, message = "output_limit", "output limit exceeded"
+                    break
             if now >= deadline:
                 reason, message = "time_limit", "time limit exceeded"
                 break
@@ -1559,8 +1575,10 @@ def wait_managed(
         elapsed = time.perf_counter() - started
         # A short process can exit before the first polling iteration. Recheck
         # file size and deadline after exit so fast output floods cannot bypass OLE.
-        observed_output_bytes = _files_size(output_paths, optional_output_paths)
-        if _cancellation_requested(cancel_check):
+        observed_output_bytes = sum(observe_output())
+        if reason == "output_control_error":
+            pass
+        elif _cancellation_requested(cancel_check):
             reason, message = "cancelled", "execution cancelled"
         elif output_limit_bytes is not None and observed_output_bytes > int(output_limit_bytes):
             reason, message = "output_limit", "output limit exceeded"
@@ -1588,7 +1606,12 @@ def wait_managed(
             ]
         if returncode is None:
             returncode = managed.proc.returncode
-        output_bytes = _files_size(output_paths, optional_output_paths)
+        captured_bytes, extra_bytes = observe_output()
+        output_bytes = captured_bytes + extra_bytes
+        if additional_output_bytes is not None and reason == "completed" and (
+            output_limit_bytes is not None and output_bytes > int(output_limit_bytes)
+        ):
+            reason, message = "output_limit", "output limit exceeded"
         if output_limit_bytes is not None:
             retained_paths = _truncate_paths(
                 all_output_paths,
@@ -1602,6 +1625,7 @@ def wait_managed(
                 for index, path in enumerate(all_output_paths)
             ]
             retained_output_bytes = sum(retained_paths)
+        retained_output_bytes += extra_bytes
 
     return {
         "reason": reason,
@@ -1629,6 +1653,7 @@ def run_managed_to_files(
     stdout_path,
     stderr_path,
     additional_output_paths=(),
+    additional_output_bytes=None,
     timeout,
     memory_limit_mb=None,
     output_limit_bytes=None,
@@ -1666,6 +1691,7 @@ def run_managed_to_files(
                 output_paths=(stdout_path, stderr_path),
                 optional_output_paths=tuple(additional_output_paths or ()),
                 output_limit_bytes=output_limit_bytes,
+                additional_output_bytes=additional_output_bytes,
                 cancel_check=cancel_check,
             )
             if result.get("reason") == "cancelled":

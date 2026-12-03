@@ -17,6 +17,7 @@ from yaml.constructor import ConstructorError
 
 from .errors import ProbHubError
 from .io import write_yaml
+from .judge_planning import MAX_MULTI_PASS_ROUNDS, configured_judge_type as _judge_type, multi_pass_options
 from .problem_paths import ProblemPathError, resolve_problem_regular_file
 from .process_control import DEFAULT_PROCESS_LIMIT, ProcessCancelled, run_managed_to_files
 
@@ -113,11 +114,6 @@ _UniqueKeyLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
     _construct_unique_mapping,
 )
-
-
-def _judge_type(config):
-    value = str((config.get("judge") or {}).get("type", "standard")).strip().lower()
-    return "custom" if value == "checker" else value
 
 
 def _normalise_package_text(payload):
@@ -272,13 +268,42 @@ def _parse_domjudge_ini(text, diagnostics, errors, warnings):
     return values, invalid_keys
 
 
-def _expected_validation(config):
+_MULTI_PASS_INTERACTIVE_TYPE = "pass-fail interactive multi-pass"
+_PACKAGE_MODES = {
+    (None, None): "standard",
+    ("pass-fail", None): "standard",
+    (None, "custom"): "custom",
+    ("pass-fail", "custom"): "custom",
+    (None, "custom interactive"): "interactive",
+    ("pass-fail", "custom interactive"): "interactive",
+    (None, "custom multi-pass"): "multi-pass",
+    (_MULTI_PASS_INTERACTIVE_TYPE, None): "multi-pass-interactive",
+    ("pass-fail multi-pass interactive", None): "multi-pass-interactive",
+}
+
+
+def _expected_package_judge(config):
     judge_type = _judge_type(config)
+    if judge_type == "standard":
+        return "standard", None, None, None
     if judge_type == "custom":
-        return "custom"
+        return "custom", None, "custom", None
     if judge_type == "interactive":
-        return "custom interactive"
-    return None
+        return "interactive", None, "custom interactive", None
+    if judge_type == "multi-pass":
+        try:
+            passes, interactive = multi_pass_options(config["judge"])
+        except ValueError as exc:
+            raise ProbHubError(str(exc), code="package_invalid_judge_type") from exc
+        if interactive:
+            # DOMjudge selects the combined runner from `type`; `validation: custom`
+            # would override it and register a batch comparator instead.
+            return "multi-pass-interactive", _MULTI_PASS_INTERACTIVE_TYPE, None, passes
+        return "multi-pass", None, "custom multi-pass", passes
+    raise ProbHubError(
+        f"unsupported judge.type for DOMjudge packaging: {judge_type}",
+        code="package_invalid_judge_type",
+    )
 
 
 def _problem_regular_file(problem_dir, relative, label):
@@ -328,7 +353,15 @@ def prepare_output_validator(problem_dir, config):
     validate_dir = problem_dir / "output_validators" / "validate"
     judge = config.get("judge") or {}
     judge_type = _judge_type(config)
-    source_key = "checker" if judge_type == "custom" else "interactor" if judge_type == "interactive" else None
+    source_key = (
+        "checker"
+        if judge_type == "custom"
+        else "interactor"
+        if judge_type == "interactive"
+        else "output_validator"
+        if judge_type == "multi-pass"
+        else None
+    )
 
     if source_key is None:
         if validate_dir.exists():
@@ -356,20 +389,17 @@ def generate_domjudge_config(problem_dir, config):
     limits = config.get("limits") or {}
     time_limit = limits.get("time", 1)
     memory_limit = limits.get("memory", 256)
+    _, problem_type, validation, validation_passes = _expected_package_judge(config)
     (problem_dir / "domjudge-problem.ini").write_text(
         f"timelimit='{time_limit}'\n", encoding="utf-8"
     )
     domjudge = {"name": config.get("name") or config.get("display_name"), "limits": {"memory": memory_limit}}
-    judge_type = _judge_type(config)
-    if judge_type not in {"standard", "custom", "interactive"}:
-        raise ProbHubError(
-            f"unsupported judge.type for DOMjudge packaging: {judge_type}",
-            code="package_invalid_judge_type",
-        )
-    if judge_type == "interactive":
-        domjudge["validation"] = "custom interactive"
-    elif judge_type == "custom":
-        domjudge["validation"] = "custom"
+    if problem_type is not None:
+        domjudge["type"] = problem_type
+    if validation is not None:
+        domjudge["validation"] = validation
+    if validation_passes is not None:
+        domjudge["limits"]["validation_passes"] = validation_passes
     prepare_output_validator(problem_dir, config)
     write_yaml(problem_dir / "problem.yaml", domjudge)
 
@@ -1178,7 +1208,10 @@ def _validate_extracted_structure(
                 newline_style=newline_style,
             )
 
-    parsed = {"name": None, "memory": None, "validation": None, "timelimit": None}
+    parsed = {
+        "name": None, "memory": None, "judge_mode": None,
+        "validation_passes": None, "timelimit": None,
+    }
     if "problem.yaml" in names:
         yaml_text = _read_utf8(
             extracted_root / "problem.yaml",
@@ -1234,16 +1267,29 @@ def _validate_extracted_structure(
                         entry="problem.yaml",
                     )
                 validation = problem_yaml.get("validation")
-                parsed["validation"] = validation
-                if validation not in {None, "custom", "custom interactive"}:
+                problem_type = problem_yaml.get("type")
+                if all(field is None or isinstance(field, str) for field in (problem_type, validation)):
+                    parsed["judge_mode"] = _PACKAGE_MODES.get((problem_type, validation))
+                if parsed["judge_mode"] is None:
                     _add_diagnostic(
                         diagnostics,
                         errors,
                         warnings,
                         "package_invalid_judge_type",
-                        f"problem.yaml has unsupported validation mode: {validation}",
+                        f"problem.yaml has unsupported type/validation: {problem_type!r} / {validation!r}",
                         entry="problem.yaml",
                     )
+                passes = limits.get("validation_passes") if isinstance(limits, dict) else None
+                is_multi_pass = parsed["judge_mode"] in {"multi-pass", "multi-pass-interactive"}
+                if (is_multi_pass and (type(passes) is not int or not 2 <= passes <= MAX_MULTI_PASS_ROUNDS)) or (
+                    not is_multi_pass and isinstance(limits, dict) and "validation_passes" in limits
+                ):
+                    _add_diagnostic(
+                        diagnostics, errors, warnings, "package_invalid_validation_passes",
+                        f"problem.yaml requires integer limits.validation_passes (2..{MAX_MULTI_PASS_ROUNDS}) for multi-pass only",
+                        entry="problem.yaml",
+                    )
+                parsed["validation_passes"] = passes
 
     if "domjudge-problem.ini" in names:
         ini_text = _read_utf8(
@@ -1275,8 +1321,7 @@ def _validate_extracted_structure(
     validator_files = {
         name for name in names if name.startswith("output_validators/")
     }
-    validation = parsed["validation"]
-    if validation in {"custom", "custom interactive"}:
+    if parsed["judge_mode"] not in {None, "standard"}:
         for required in (
             "output_validators/validate/validate.cpp",
             "output_validators/validate/testlib.h",
@@ -1310,7 +1355,7 @@ def _validate_packaged_output_validator(
     warnings,
     stats,
 ):
-    if parsed.get("validation") not in {"custom", "custom interactive"}:
+    if parsed["judge_mode"] in {None, "standard"}:
         return
     validate_dir = Path(extracted_root) / "output_validators" / "validate"
     source = validate_dir / "validate.cpp"
@@ -1440,27 +1485,27 @@ def _validate_expected_source(
             actual=str(parsed["timelimit"]) if parsed["timelimit"] is not None else None,
             expected=str(expected_time) if expected_time is not None else None,
         )
-    expected_validation = _expected_validation(expected_config)
-    expected_judge_type = _judge_type(expected_config)
-    if expected_judge_type not in {"standard", "custom", "interactive"}:
+    try:
+        expected_mode, _, _, expected_passes = _expected_package_judge(expected_config)
+    except ProbHubError as exc:
         _add_diagnostic(
             diagnostics,
             errors,
             warnings,
             "package_source_config_invalid",
-            f"source config has unsupported judge.type: {expected_judge_type}",
-            expected=expected_judge_type,
+            str(exc),
         )
-    if parsed["validation"] != expected_validation:
-        _add_diagnostic(
-            diagnostics,
-            errors,
-            warnings,
-            "package_judge_type_mismatch",
-            f"judge type mismatch: package={parsed['validation']!r}, expected={expected_validation!r}",
-            actual=parsed["validation"],
-            expected=expected_validation,
-        )
+    else:
+        for key, expected, code in (
+            ("judge_mode", expected_mode, "package_judge_type_mismatch"),
+            ("validation_passes", expected_passes, "package_validation_passes_mismatch"),
+        ):
+            if parsed[key] != expected:
+                _add_diagnostic(
+                    diagnostics, errors, warnings, code,
+                    f"{key} mismatch: package={parsed[key]!r}, expected={expected!r}",
+                    actual=parsed[key], expected=expected,
+                )
 
     source_problem_dir = Path(source_problem_dir)
     data = expected_config.get("data") or {}

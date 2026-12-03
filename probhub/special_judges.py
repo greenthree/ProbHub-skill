@@ -3,6 +3,7 @@
 import codecs
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -10,7 +11,8 @@ import time
 from pathlib import Path
 
 from .io import read_bounded_text
-from .judge_results import protocol_outcome
+from .judge_planning import MAX_MULTI_PASS_ROUNDS
+from .judge_results import classify_process_status, protocol_outcome
 from .process_control import (
     DEFAULT_PROCESS_LIMIT,
     OutputBudgetError,
@@ -26,6 +28,7 @@ from .process_control import (
 MIB = 1024 * 1024
 MAX_CHECKER_DIAGNOSTIC_BYTES = 8 * MIB
 _FEEDBACK_NAMES = ("judgemessage.txt", "teammessage.txt")
+_MAX_MULTI_PASS_FEEDBACK_ENTRIES = 1024
 _RESOURCE_LIMIT_REASONS = frozenset(
     ("time_limit", "memory_limit", "output_limit", "process_limit")
 )
@@ -408,11 +411,15 @@ def _interactive_evidence(
     solution_stderr,
     interactor_stderr,
     feedback_dir=None,
+    *,
+    feedback_usage=None,
 ):
     solution_stderr_bytes = output_path_size(solution_stderr, required=True)[0]
     interactor_stderr_bytes = output_path_size(interactor_stderr, required=True)[0]
     feedback_bytes = 0
-    if feedback_dir:
+    if feedback_usage is not None:
+        feedback_bytes = feedback_usage()
+    elif feedback_dir:
         for name in _FEEDBACK_NAMES:
             feedback_bytes += output_path_size(Path(feedback_dir) / name)[0]
     lock = traffic.get("_lock")
@@ -574,6 +581,9 @@ def execute_interactive_session(
     process_limit=DEFAULT_PROCESS_LIMIT,
     env=None,
     cancel_check=None,
+    feedback_dir=None,
+    feedback_usage=None,
+    protocol_verdict=_protocol_outcome,
 ):
     """Run one contestant/Interactor session with explicit responsibility evidence."""
     monotonic_start = time.monotonic()
@@ -604,7 +614,8 @@ def execute_interactive_session(
     runtime_dir = None
     solution_stderr = None
     interactor_stderr = None
-    feedback_dir = None
+    external_feedback_dir = Path(feedback_dir) if feedback_dir is not None else None
+    feedback_dir = external_feedback_dir
     solution_managed = None
     interactor_managed = None
     solution_proc = None
@@ -636,6 +647,7 @@ def execute_interactive_session(
             solution_stderr,
             interactor_stderr,
             feedback_dir,
+            feedback_usage=feedback_usage,
         )
 
     def finish(outcome, *, timeout_kind=None, traffic_evidence=None):
@@ -680,8 +692,12 @@ def execute_interactive_session(
         runtime_dir = Path(tempfile.mkdtemp(prefix=".probhub-interactive-", dir=work_dir))
         solution_stderr = runtime_dir / "solution.stderr"
         interactor_stderr = runtime_dir / "interactor.stderr"
-        feedback_dir = runtime_dir / "feedback"
-        feedback_dir.mkdir()
+        if external_feedback_dir is not None:
+            feedback_dir = external_feedback_dir
+            feedback_dir.mkdir(parents=True, exist_ok=True)
+        else:
+            feedback_dir = runtime_dir / "feedback"
+            feedback_dir.mkdir()
         with solution_stderr.open("wb") as solution_err, interactor_stderr.open("wb") as interactor_err:
             spawn_actor = "contestant"
             cleanup["contestant_tree_termination"] = "pending"
@@ -805,13 +821,13 @@ def execute_interactive_session(
                             "message": "interactor process limit exceeded",
                         }
                     elif interactor_proc.poll() is not None:
-                        protocol = _protocol_outcome(interactor_proc.returncode, "", "interactor")
+                        protocol = protocol_verdict(interactor_proc.returncode, "", "interactor")
                         if protocol["status"] == "FAIL" and not _is_interactor_failure(
                             resource_outcome
                         ):
                             resource_outcome = protocol
                 if interactor_proc.poll() is not None:
-                    protocol = _protocol_outcome(
+                    protocol = protocol_verdict(
                         interactor_proc.returncode, "", "interactor"
                     )
                     if protocol["status"] == "FAIL" and not _is_interactor_failure(
@@ -902,7 +918,7 @@ def execute_interactive_session(
         )[0]
         if resource_outcome and resource_outcome.get("status") == "FAIL":
             return finish(resource_outcome)
-        interactor_protocol = _protocol_outcome(
+        interactor_protocol = protocol_verdict(
             interactor_proc.returncode, interactor_message, "interactor"
         )
         if interactor_protocol["status"] == "FAIL":
@@ -979,5 +995,355 @@ def execute_interactive_session(
     if cancelled_error is not None:
         if result is not None and result.get("failure_kind") == "cleanup_failure":
             return result
+        raise cancelled_error
+    return result
+
+
+def _multi_pass_feedback_bytes(root, limit):
+    """Measure the persistent directory without traversing links or unbounded entries."""
+    pending = [root]
+    entries = total = 0
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    try:
+        while pending:
+            directory = pending.pop()
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & reparse_flag:
+                raise OutputBudgetError("multi-pass feedback directory is not a plain directory")
+            with os.scandir(directory) as children:
+                for child in children:
+                    entries += 1
+                    if entries > _MAX_MULTI_PASS_FEEDBACK_ENTRIES:
+                        raise OutputBudgetError("multi-pass feedback contains too many entries")
+                    try:
+                        info = child.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue  # Validator replaced a state file while it was being sampled.
+                    if getattr(info, "st_file_attributes", 0) & reparse_flag:
+                        raise OutputBudgetError("multi-pass feedback contains a reparse point")
+                    if stat.S_ISDIR(info.st_mode):
+                        pending.append(Path(child.path))
+                    elif stat.S_ISREG(info.st_mode):
+                        total += info.st_size
+                        if total > limit:
+                            return total
+                    else:
+                        raise OutputBudgetError("multi-pass feedback contains a non-regular file")
+    except OSError as exc:
+        raise OutputBudgetError(f"cannot inspect multi-pass feedback: {exc}") from exc
+    return total
+
+
+def _multi_pass_protocol_verdict(returncode, message, actor):
+    if returncode in {42, 43}:
+        return protocol_outcome(returncode, message, actor)
+    return {
+        "status": "FAIL", "verdict": None, "execution_status": "completed",
+        "failure_kind": "judge_failure", "actor": actor, "termination_reason": "completed",
+        "message": f"unexpected output validator exit code: {returncode}",
+    }
+
+
+def _multi_pass_validator_verdict(returncode, feedback_dir, fallback_message, diagnostic_limit_bytes):
+    feedback_message, _ = _feedback_message(
+        feedback_dir,
+        fallback_message,
+        diagnostic_limit_bytes,
+    )
+    next_pass_path = Path(feedback_dir) / "nextpass.in"
+    _, has_next_pass = output_path_size(next_pass_path)
+    if has_next_pass and returncode != 42:
+        return {"status": "FAIL", "has_next_pass": True,
+                "message": f"output validator created nextpass.in with unexpected exit code {returncode} (expected 42)"}
+    parsed = _multi_pass_protocol_verdict(returncode, feedback_message, "output_validator")
+    parsed["has_next_pass"] = has_next_pass
+    return parsed
+
+
+def execute_multi_pass_session(
+    contestant_command,
+    output_validator_command,
+    input_path,
+    answer_path,
+    *,
+    max_passes=2,
+    interactive=False,
+    work_dir=None,
+    time_limit=1.0,
+    memory_limit_mb=256,
+    idle_limit=None,
+    transcript_limit=65536,
+    output_limit_bytes=64 * MIB,
+    process_limit=DEFAULT_PROCESS_LIMIT,
+    env=None,
+    cancel_check=None,
+):
+    """Execute an ICPC / DOMjudge Multi-Pass (batch or interactive) testcase."""
+    diagnostic_limit_bytes = min(max(int(output_limit_bytes), 0), MAX_CHECKER_DIAGNOSTIC_BYTES)
+    runtime_dir = None
+    max_time = 0.0
+    max_memory = None
+    memory_enforced = False
+    all_transcripts = []
+    remaining_transcript_bytes = max(int(transcript_limit), 0)
+    transcript_truncated = False
+    passes_executed = 0
+    result = None
+    cancelled_error = None
+    max_output_bytes = 0
+
+    def _finish(status, message="", *, failure_kind=None, actor="session", pass_num=None,
+                reason="completed", extra=None):
+        nonlocal result
+        prefixed = f"[Pass {pass_num}] {message}".strip() if (pass_num and message) else (message or "")
+        result = {
+            "status": status,
+            "verdict": status if status in {"AC", "WA", "TLE", "MLE", "OLE", "RE"} else None,
+            "execution_status": reason,
+            "failure_kind": failure_kind,
+            "actor": actor,
+            "termination_reason": reason,
+            "time": max_time,
+            "memory": max_memory,
+            "memory_enforced": memory_enforced,
+            "message": prefixed,
+            "passes_executed": passes_executed,
+            "transcript": all_transcripts,
+            "transcript_truncated": transcript_truncated,
+            "output_bytes": max_output_bytes,
+        }
+        if extra:
+            result.update(extra)
+        return result
+
+    def managed_failure(execution, actor, pass_num):
+        reason = execution["reason"]
+        cleanup_failed = reason == PROCESS_CLEANUP_FAILED
+        control_failed = reason in _CONTROL_FAILURE_REASONS
+        return _finish(
+            "FAIL", execution.get("message") or reason,
+            failure_kind=("cleanup_failure" if cleanup_failed else "control_failure" if control_failed
+                          else "resource_limit" if reason in _RESOURCE_LIMIT_REASONS else "judge_failure"),
+            actor="supervisor" if control_failed else actor,
+            reason=reason, pass_num=pass_num, extra={"cleanup": execution.get("cleanup")},
+        )
+
+    try:
+        if type(max_passes) is not int or not 2 <= max_passes <= MAX_MULTI_PASS_ROUNDS:
+            return _finish("FAIL", "invalid multi-pass round limit", reason="invalid_judge_config",
+                           failure_kind="judge_failure", actor="supervisor")
+        runtime_dir = Path(tempfile.mkdtemp(prefix=".probhub-multipass-", dir=work_dir))
+        feedback_dir = runtime_dir / "feedback"
+        feedback_dir.mkdir()
+        current_in = Path(input_path)
+
+        def feedback_usage():
+            return _multi_pass_feedback_bytes(feedback_dir, diagnostic_limit_bytes)
+
+        for pass_num in range(1, max_passes + 1):
+            passes_executed = pass_num
+            if interactive:
+                res = execute_interactive_session(
+                    contestant_command,
+                    output_validator_command,
+                    current_in,
+                    answer_path,
+                    work_dir=work_dir,
+                    time_limit=time_limit,
+                    memory_limit_mb=memory_limit_mb,
+                    idle_limit=idle_limit,
+                    transcript_limit=remaining_transcript_bytes,
+                    output_limit_bytes=output_limit_bytes,
+                    process_limit=process_limit,
+                    env=env,
+                    cancel_check=cancel_check,
+                    feedback_dir=feedback_dir,
+                    feedback_usage=feedback_usage,
+                    protocol_verdict=_multi_pass_protocol_verdict,
+                )
+                max_time = max(max_time, float(res.get("time") or 0.0))
+                if res.get("memory") is not None:
+                    max_memory = res["memory"] if max_memory is None else max(max_memory, res["memory"])
+                memory_enforced = memory_enforced or bool(res.get("memory_enforced"))
+                max_output_bytes = max(max_output_bytes, res.get("output_bytes") or 0)
+                remaining_transcript_bytes = max(0, remaining_transcript_bytes - (res.get("transcript_bytes") or 0))
+                for entry in res.get("transcript") or []:
+                    all_transcripts.append({"pass": pass_num, **entry})
+                transcript_truncated = transcript_truncated or bool(res.get("transcript_truncated"))
+
+                exit_codes = res.get("exit_codes") or {}
+                val_rc = exit_codes.get("interactor")
+                user_rc = exit_codes.get("contestant")
+                status = res.get("status") or "FAIL"
+
+                # If validator exited 43 (WA) and contestant died from SIGPIPE (-13 / 141),
+                # attribute as WA rather than RE.
+                sigpipe_on_wa = (
+                    status == "RE"
+                    and res.get("failure_kind") == "runtime_error"
+                    and val_rc == 43
+                    and user_rc in (-13, 141)
+                )
+                if status not in {"AC", "WA", "FAIL"} and val_rc == 43 and output_path_size(feedback_dir / "nextpass.in")[1]:
+                    sigpipe_on_wa = True  # The invalid validator continuation takes precedence over RE.
+                if status not in {"AC", "WA"} and not sigpipe_on_wa:
+                    return _finish(
+                        status,
+                        res.get("message") or status,
+                        failure_kind=res.get("failure_kind"),
+                        actor="output_validator" if res.get("actor") == "interactor" else res.get("actor") or "contestant",
+                        pass_num=pass_num,
+                        reason=res.get("termination_reason") or "completed",
+                        extra={"timeout_kind": res.get("timeout_kind"), "cleanup": res.get("cleanup")},
+                    )
+
+                parsed = _multi_pass_validator_verdict(
+                    val_rc,
+                    feedback_dir,
+                    res.get("message") or "",
+                    diagnostic_limit_bytes,
+                )
+            else:
+                pass_out = runtime_dir / "contestant.stdout"
+                pass_err = runtime_dir / "contestant.stderr"
+                user_exec = run_managed_to_files(
+                    _command_list(contestant_command),
+                    input_path=current_in,
+                    stdout_path=pass_out,
+                    stderr_path=pass_err,
+                    timeout=time_limit,
+                    memory_limit_mb=memory_limit_mb,
+                    output_limit_bytes=output_limit_bytes,
+                    process_limit=process_limit,
+                    cwd=work_dir,
+                    env=env,
+                    cancel_check=cancel_check,
+                )
+                max_time = max(max_time, float(user_exec.get("time") or 0.0))
+                if user_exec.get("memory") is not None:
+                    max_memory = user_exec["memory"] if max_memory is None else max(max_memory, user_exec["memory"])
+                memory_enforced = memory_enforced or bool(user_exec.get("memory_enforced"))
+                max_output_bytes = max(max_output_bytes, user_exec.get("output_bytes") or 0)
+
+                reason = user_exec.get("reason") or "completed"
+                if reason == "cancelled":
+                    raise ProcessCancelled(user_exec.get("message") or "execution cancelled")
+                if reason in _RESOURCE_LIMIT_REASONS:
+                    status = classify_process_status(user_exec, memory_limit_mb)
+                    return _finish(status, user_exec.get("message") or reason, reason=reason,
+                                   failure_kind="resource_limit", actor="contestant", pass_num=pass_num)
+                if reason != "completed":
+                    return managed_failure(user_exec, "contestant", pass_num)
+                if user_exec.get("returncode") != 0:
+                    status = classify_process_status(user_exec, memory_limit_mb)
+                    stderr_text = ""
+                    try:
+                        stderr_text = read_bounded_text(pass_err, diagnostic_limit_bytes)["text"].strip()
+                    except OSError:
+                        pass
+                    return _finish(
+                        status,
+                        stderr_text or f"exited with code {user_exec.get('returncode')}",
+                        reason="inferred_memory_limit" if status == "MLE" else "completed",
+                        failure_kind="resource_limit" if status == "MLE" else "runtime_error",
+                        actor="contestant",
+                        pass_num=pass_num,
+                    )
+
+                val_out = runtime_dir / "validator.stdout"
+                val_err = runtime_dir / "validator.stderr"
+                val_timeout = max(16.0, float(time_limit) * 2.0)
+                val_exec = run_managed_to_files(
+                    [
+                        *_command_list(output_validator_command),
+                        _child_path_argument(current_in, work_dir),
+                        _child_path_argument(answer_path, work_dir),
+                        _child_path_argument(feedback_dir, work_dir),
+                    ],
+                    input_path=pass_out,
+                    stdout_path=val_out,
+                    stderr_path=val_err,
+                    timeout=val_timeout,
+                    memory_limit_mb=max(512, int(memory_limit_mb)),
+                    output_limit_bytes=diagnostic_limit_bytes,
+                    additional_output_bytes=feedback_usage,
+                    process_limit=process_limit,
+                    cwd=work_dir,
+                    env=env,
+                    cancel_check=cancel_check,
+                )
+                val_reason = val_exec.get("reason") or "completed"
+                if val_reason == "cancelled":
+                    raise ProcessCancelled(val_exec.get("message") or "execution cancelled")
+                if val_reason != "completed":
+                    return managed_failure(val_exec, "output_validator", pass_num)
+                val_stderr_text = ""
+                try:
+                    val_stderr_text = read_bounded_text(val_err, diagnostic_limit_bytes)["text"].strip()
+                except OSError:
+                    pass
+                parsed = _multi_pass_validator_verdict(
+                    val_exec.get("returncode"),
+                    feedback_dir,
+                    val_stderr_text,
+                    diagnostic_limit_bytes,
+                )
+
+            if parsed["status"] == "FAIL":
+                return _finish(
+                    "FAIL",
+                    parsed["message"],
+                    failure_kind="judge_failure",
+                    actor="output_validator",
+                    pass_num=pass_num,
+                )
+            if parsed["status"] == "WA":
+                return _finish(
+                    "WA",
+                    parsed["message"],
+                    failure_kind="wrong_answer",
+                    actor="contestant",
+                    pass_num=pass_num,
+                )
+            if not parsed["has_next_pass"]:
+                return _finish("AC", parsed["message"], pass_num=pass_num if parsed["message"] else None)
+
+            if pass_num == max_passes:
+                return _finish(
+                    "FAIL",
+                    f"output validator produced more passes than allowed (max_passes={max_passes})",
+                    failure_kind="judge_failure",
+                    actor="output_validator",
+                    pass_num=pass_num,
+                )
+            next_in_file = runtime_dir / "pass.in"
+            os.replace(feedback_dir / "nextpass.in", next_in_file)
+            current_in = next_in_file
+
+        return _finish("FAIL", "Multi-Pass session exited unexpectedly", failure_kind="judge_failure", actor="supervisor")
+    except ProcessCancelled as exc:
+        cancelled_error = exc
+        _finish("cancelled", str(exc), reason="cancelled", failure_kind="cancelled", actor="supervisor")
+    except OSError as exc:
+        reason = "output_control_error" if isinstance(exc, OutputBudgetError) else "start_error"
+        return _finish("FAIL", str(exc), reason=reason, failure_kind="control_failure", actor="supervisor")
+    finally:
+        removed, attempts, error = _remove_runtime_directory(runtime_dir)
+        if result is not None:
+            last_pass_cleanup = result.get("cleanup")
+            cleanup = {"ok": removed, "runtime_removed": removed, "runtime_remove_attempts": attempts, "errors": []}
+            if last_pass_cleanup is not None:
+                cleanup["last_pass"] = last_pass_cleanup
+            if result.get("termination_reason") == PROCESS_CLEANUP_FAILED:
+                cleanup["errors"].append(_cleanup_error("tree_termination", "supervisor", result["message"]))
+            elif result.get("failure_kind") == "cleanup_failure":
+                cleanup["errors"].append(_cleanup_error("pass_cleanup", "supervisor", result["message"]))
+            if not removed:
+                cleanup["errors"].append(_cleanup_error("runtime_remove", "supervisor", error or "multi-pass runtime removal failed"))
+                _apply_cleanup_failure(result, cleanup)
+            else:
+                cleanup["ok"] = not cleanup["errors"]
+                result["cleanup"] = cleanup
+    if cancelled_error is not None and result["status"] == "cancelled":
         raise cancelled_error
     return result
