@@ -4,6 +4,7 @@ import io
 import json
 import re
 import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -84,29 +85,38 @@ class UiSecurityTests(unittest.TestCase):
         for asset in self.ui.WEBUI_ENTRY_ASSETS:
             self.assertIn(f'/webui/assets/{asset}', html)
 
-    def test_alpine_csp_event_handlers_delegate_statements_to_app_methods(self):
-        html = (ROOT / "scripts" / "webui" / "index.html").read_text(encoding="utf-8")
-        app = (ROOT / "scripts" / "webui" / "app.js").read_text(encoding="utf-8")
+    def test_webui_csp_static_gate_passes(self):
+        html_content = (ROOT / "scripts" / "webui" / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("crossorigin", html_content.lower())
+        self.assertNotRegex(html_content, r"\son[a-z]+\s*=")
+        for asset in self.ui.WEBUI_ENTRY_ASSETS:
+            self.assertIn(f"/webui/assets/{asset}", html_content)
 
-        self.assertIn('@click="openSandbox()"', html)
-        self.assertIn('@keydown.backspace="removeLastTag()"', html)
-        self.assertNotIn("activePage = 'sandbox'; refreshSandboxInfo()", html)
-        self.assertNotRegex(html, r'@keydown\.backspace="\s*if\b')
-        self.assertIn("openSandbox() {", app)
-        self.assertIn("removeLastTag() {", app)
-        self.assertIn("if (!(await this.doSave())) return;", app)
-        self.assertNotIn("this._doSave()", app)
+        if shutil.which("node"):
+            result = subprocess.run(
+                ["node", str(ROOT / "scripts" / "check_webui_csp.js")],
+                cwd=ROOT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
     def test_only_declared_package_assets_are_served(self):
         expected_types = {
             "app.css": {"text/css"},
             "app.js": {"application/javascript", "text/javascript"},
+            "logo.svg": {"image/svg+xml"},
+            "markdown-sanitizer.js": {"application/javascript", "text/javascript"},
             "mathjax-config.js": {"application/javascript", "text/javascript"},
             "theme.js": {"application/javascript", "text/javascript"},
-            "vendor/tailwind.css": {"text/css"},
             "vendor/fonts.css": {"text/css"},
-            "vendor/alpine.js": {"application/javascript", "text/javascript"},
             "vendor/marked.js": {"application/javascript", "text/javascript"},
+            "vendor/mathjax-tex-svg.js": {"application/javascript", "text/javascript"},
         }
         for name, content_types in expected_types.items():
             with self.subTest(name=name):
@@ -117,8 +127,11 @@ class UiSecurityTests(unittest.TestCase):
                     self.assertIn(response.mimetype, content_types)
                 finally:
                     response.close()
+        self.assertEqual((self.ui.WEBUI_ASSET_DIR / "logo.svg").read_bytes(), (ROOT / "logo.svg").read_bytes())
         self.assertEqual(self.client.get("/webui/assets/index.html").status_code, 404)
+        self.assertEqual(self.client.get("/webui/assets/vendor/THIRD_PARTY_NOTICES.txt").status_code, 404)
         self.assertEqual(self.client.get("/webui/assets/vendor/licenses/marked.txt").status_code, 404)
+        self.assertEqual(self.client.get("/webui/assets/vendor/licenses/react.txt").status_code, 404)
         self.assertEqual(self.client.get("/webui/assets/unknown.js").status_code, 404)
 
     def test_write_routes_reject_missing_or_invalid_csrf_token(self):
@@ -256,21 +269,21 @@ class UiSecurityTests(unittest.TestCase):
         self.assertEqual(response.get_json()["code"], "request_too_large")
 
     def test_markdown_preview_routes_rendered_html_through_sanitizer(self):
-        html = (self.ui.WEBUI_ASSET_DIR / "app.js").read_text(encoding="utf-8")
-        self.assertIn("function sanitizeRenderedMarkdown(html)", html)
-        self.assertIn("'script', 'style', 'svg', 'template', 'video', 'xmp'", html)
-        self.assertIn("return template.content;", html)
-        self.assertIn("el.replaceChildren(sanitizeRenderedMarkdown(marked.parse(text)));", html)
-        self.assertNotIn("return template.innerHTML;", html)
-        self.assertNotIn("el.innerHTML = sanitizeRenderedMarkdown(marked.parse(text));", html)
-        self.assertNotIn("el.innerHTML = marked.parse(text);", html)
+        sanitizer_js = (self.ui.WEBUI_ASSET_DIR / "markdown-sanitizer.js").read_text(encoding="utf-8")
+        self.assertIn("function sanitizeRenderedMarkdown(html)", sanitizer_js)
+        self.assertIn("'script', 'style', 'svg', 'template', 'video', 'xmp'", sanitizer_js)
+        self.assertIn("return template.content;", sanitizer_js)
+        self.assertNotIn("return template.innerHTML;", sanitizer_js)
+
+        markdown_ts = (ROOT / "webui" / "src" / "utils" / "markdown.ts").read_text(encoding="utf-8")
+        self.assertIn("sanitizeRenderedMarkdown(parsedHtml)", markdown_ts)
+        self.assertIn("el.replaceChildren(", markdown_ts)
+        self.assertNotIn(".innerHTML", markdown_ts)
+        self.assertNotIn("dangerouslySetInnerHTML", markdown_ts)
 
     @unittest.skipUnless(HEADLESS_BROWSER, "Edge, Chrome, or Chromium is required for DOM sanitizer tests")
     def test_markdown_sanitizer_executes_against_malicious_dom(self):
-        template = (self.ui.WEBUI_ASSET_DIR / "app.js").read_text(encoding="utf-8")
-        start = template.index("const PROBHUB_MARKDOWN_TAGS")
-        end = template.index("document.addEventListener('alpine:init'", start)
-        sanitizer = template[start:end]
+        sanitizer = (self.ui.WEBUI_ASSET_DIR / "markdown-sanitizer.js").read_text(encoding="utf-8")
         malicious = (
             '<img src="https://example.com/image.png" onerror="alert(1)">'
             '<a href="javascript:alert(1)" style="position:fixed">x</a>'

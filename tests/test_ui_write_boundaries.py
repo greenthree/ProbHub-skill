@@ -487,17 +487,21 @@ class UiWriteBoundaryTests(unittest.TestCase):
         self.assertTrue(info["runnable"])
 
     def test_existing_visual_template_and_theme_markers_are_unchanged(self):
-        html = self.ui.HTML_TEMPLATE
         css = (self.ui.WEBUI_ASSET_DIR / "app.css").read_text(encoding="utf-8")
         javascript = (self.ui.WEBUI_ASSET_DIR / "app.js").read_text(encoding="utf-8")
-        self.assertIn('html[data-theme="light"]', css)
-        self.assertIn('html[data-theme="dark"]', css)
-        self.assertIn('data-testid="cover-preview"', html)
-        self.assertIn("_postWriterJson('/api/compile'", javascript)
-        self.assertIn("_postWriterJson('/api/distribute'", javascript)
-        self.assertIn("_queueWriter(operation)", javascript)
+        source_css = (ROOT / "webui" / "src" / "styles" / "index.css").read_text(encoding="utf-8")
+        api_src = (ROOT / "webui" / "src" / "api" / "client.ts").read_text(encoding="utf-8")
+        self.assertIn('html[data-theme="light"]', source_css)
+        self.assertIn('html[data-theme="dark"]', source_css)
+        self.assertIn("data-theme=light", css)
+        self.assertIn("data-theme=dark", css)
+        self.assertIn("cover-preview", javascript)
+        self.assertIn("/api/compile", javascript)
+        self.assertIn("/api/distribute", javascript)
         self.assertIn("/api/problem-assets/", javascript)
-        self.assertIn("logo: 'school-badge.png'", javascript)
+        self.assertIn("school-badge.png", javascript)
+        self.assertIn("enqueueWriter", api_src)
+        self.assertIn("postWriterJson", api_src)
 
 
 if __name__ == "__main__":

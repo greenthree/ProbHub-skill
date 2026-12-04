@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="probhub-csrf-token" content="{{ csrf_token }}">
+  <title>ProbHub · 题目排版与评测工作台</title>
+  <link rel="icon" type="image/svg+xml" href="/webui/assets/logo.svg">
+  <script src="/webui/assets/theme.js"></script>
+  <link rel="stylesheet" href="/webui/assets/vendor/fonts.css">
+  <script src="/webui/assets/vendor/marked.js"></script>
+  <script src="/webui/assets/markdown-sanitizer.js"></script>
+  <script src="/webui/assets/mathjax-config.js"></script>
+  <script id="MathJax-script" async src="/webui/assets/vendor/mathjax-tex-svg.js"></script>
+</head>
+<body class="h-screen overflow-hidden antialiased">
+  <div id="root" class="h-full"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>
