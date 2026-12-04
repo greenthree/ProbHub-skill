@@ -254,11 +254,10 @@ def validate_pack_inventories(
         "probhub/assets/fonts/OFL.txt",
         "scripts/probhub.py", "scripts/local_judge.py", "scripts/ui.py",
         "scripts/webui/index.html", "scripts/webui/app.css", "scripts/webui/app.js",
-        "scripts/webui/theme.js", "scripts/webui/mathjax-config.js",
-        "scripts/webui/asset-manifest.json", "scripts/webui/vendor/fonts.css",
-        "scripts/webui/vendor/tailwind.css", "scripts/webui/vendor/alpine.js",
-        "scripts/webui/vendor/alpine-collapse.js", "scripts/webui/vendor/marked.js",
-        "scripts/webui/vendor/mathjax-tex-svg.js", "scripts/webui/vendor/sortable.js",
+        "scripts/webui/logo.svg", "scripts/webui/theme.js", "scripts/webui/mathjax-config.js",
+        "scripts/webui/markdown-sanitizer.js", "scripts/webui/asset-manifest.json",
+        "scripts/webui/vendor/fonts.css", "scripts/webui/vendor/marked.js",
+        "scripts/webui/vendor/mathjax-tex-svg.js",
         "scripts/webui/vendor/THIRD_PARTY_NOTICES.txt",
         "references/cli.md", "references/lib.typ", "references/main.typ",
         "references/problems.typ", "references/testlib.h",
@@ -282,6 +281,7 @@ def validate_pack_inventories(
         if (
             "__pycache__" in parts
             or ".probhub" in parts
+            or parts[0] in {"webui", "node_modules"}
             or lowered == "scripts/audit_python_dependencies.py"
             or lowered.endswith((".pyc", ".pyo", ".exe", ".o", ".obj", ".zip"))
             or lowered.endswith("problem.pdf")

@@ -75,6 +75,9 @@ class NpmPackageMetadataTests(unittest.TestCase):
         self.assertNotIn("requirements-audit.lock", main_files)
         self.assertIn("probhub/dependency_lock.py", main_files)
         self.assertNotIn("scripts/update_python_dependency_lock.py", main_files)
+        self.assertIn("scripts/webui/markdown-sanitizer.js", main_files)
+        self.assertIn("scripts/webui/vendor/licenses/react.txt", main_files)
+        self.assertFalse(any(p.startswith(("webui/", "node_modules/")) for p in main_files))
 
     def test_both_packages_expose_cli_and_skill_installer(self):
         expected_bins = {

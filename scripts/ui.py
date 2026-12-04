@@ -256,16 +256,14 @@ def _preview_pages_dir(subtitle, *, root=None, workspace=None, create=False):
 
 
 # ==========================================
-# 前端 UI 模板 (TailwindCSS + Alpine.js + SortableJS + Marked + MathJax)
+# 前端 UI 模板 (React + TypeScript + Vite + Tailwind + dnd-kit + Marked + MathJax)
 # ==========================================
 WEBUI_ASSET_DIR = SCRIPT_DIR / "webui"
 WEBUI_TEMPLATE_PATH = WEBUI_ASSET_DIR / "index.html"
 WEBUI_ASSET_MANIFEST = json.loads((WEBUI_ASSET_DIR / "asset-manifest.json").read_text(encoding="utf-8"))
 WEBUI_ENTRY_ASSETS = frozenset({
-    "app.css", "app.js", "mathjax-config.js", "theme.js",
-    "vendor/fonts.css", "vendor/tailwind.css", "vendor/marked.js",
-    "vendor/mathjax-tex-svg.js", "vendor/alpine-collapse.js", "vendor/alpine.js",
-    "vendor/sortable.js",
+    "app.css", "app.js", "logo.svg", "markdown-sanitizer.js", "mathjax-config.js", "theme.js",
+    "vendor/fonts.css", "vendor/marked.js", "vendor/mathjax-tex-svg.js",
 })
 WEBUI_MISSING_ENTRY_ASSETS = WEBUI_ENTRY_ASSETS - frozenset(WEBUI_ASSET_MANIFEST["files"])
 if WEBUI_MISSING_ENTRY_ASSETS:

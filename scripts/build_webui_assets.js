@@ -8,20 +8,43 @@ const vendorRoot = path.join(webuiRoot, 'vendor');
 const fontRoot = path.join(vendorRoot, 'fonts');
 const licenseRoot = path.join(vendorRoot, 'licenses');
 const manifestPath = path.join(webuiRoot, 'asset-manifest.json');
-const textAssetExtensions = new Set(['.cjs', '.css', '.html', '.js', '.json', '.txt']);
+const textAssetExtensions = new Set(['.css', '.html', '.js', '.json', '.svg', '.txt']);
 
-const packageVersions = {
-  '@alpinejs/collapse': '3.15.12',
-  '@alpinejs/csp': '3.15.12',
+const vendorPackageVersions = {
   '@fontsource-variable/ibm-plex-sans': '5.3.0',
   '@fontsource-variable/jetbrains-mono': '5.3.0',
   '@fontsource-variable/noto-serif-sc': '5.3.0',
   '@tailwindcss/typography': '0.5.20',
   marked: '18.0.7',
   'mathjax-full': '3.2.2',
-  sortablejs: '1.15.7',
   tailwindcss: '3.4.19',
+  react: '18.3.1',
+  'react-dom': '18.3.1',
+  scheduler: '0.23.2',
+  zustand: '4.5.7',
+  'lucide-react': '0.460.0',
+  '@dnd-kit/core': '6.3.1',
+  '@dnd-kit/sortable': '8.0.0',
+  '@dnd-kit/utilities': '3.2.2',
 };
+
+const licenseTargets = [
+  ['marked', 'LICENSE', 'marked.txt'],
+  ['mathjax-full', 'LICENSE', 'mathjax-full.txt'],
+  ['tailwindcss', 'LICENSE', 'tailwindcss.txt'],
+  ['@tailwindcss/typography', 'LICENSE', 'tailwindcss-typography.txt'],
+  ['@fontsource-variable/ibm-plex-sans', 'LICENSE', 'ibm-plex-sans.txt'],
+  ['@fontsource-variable/jetbrains-mono', 'LICENSE', 'jetbrains-mono.txt'],
+  ['@fontsource-variable/noto-serif-sc', 'LICENSE', 'noto-serif-sc.txt'],
+  ['react', 'LICENSE', 'react.txt'],
+  ['react-dom', 'LICENSE', 'react-dom.txt'],
+  ['scheduler', 'LICENSE', 'scheduler.txt'],
+  ['zustand', 'LICENSE', 'zustand.txt'],
+  ['lucide-react', 'LICENSE', 'lucide-react.txt'],
+  ['@dnd-kit/core', 'LICENSE', 'dnd-kit-core.txt'],
+  ['@dnd-kit/sortable', 'LICENSE', 'dnd-kit-sortable.txt'],
+  ['@dnd-kit/utilities', 'LICENSE', 'dnd-kit-utilities.txt'],
+];
 
 function packageRoot(name) {
   return path.join(repoRoot, 'node_modules', ...name.split('/'));
@@ -30,8 +53,8 @@ function packageRoot(name) {
 function verifyPackage(name) {
   const root = packageRoot(name);
   const metadata = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  const expected = packageVersions[name];
-  if (metadata.version !== expected) {
+  const expected = vendorPackageVersions[name];
+  if (!expected || metadata.version !== expected) {
     throw new Error(`${name}: expected ${expected}, found ${metadata.version}`);
   }
   return root;
@@ -49,6 +72,7 @@ function copyLicense(name, source, destination) {
 
 function listFiles(root, current = root) {
   const files = [];
+  if (!fs.existsSync(current)) return files;
   for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
     const absolute = path.join(current, entry.name);
     if (entry.isDirectory()) files.push(...listFiles(root, absolute));
@@ -58,16 +82,17 @@ function listFiles(root, current = root) {
 }
 
 function writeManifest() {
-  const runtimeFiles = [
-    'index.html',
-    'app.css',
-    'app.js',
-    'mathjax-config.js',
-    'theme.js',
-    ...listFiles(vendorRoot).map((relative) => `vendor/${relative}`),
-  ].sort();
+  const runtimeFiles = listFiles(webuiRoot)
+    .filter((relative) => relative !== 'asset-manifest.json')
+    .sort();
+  if (!runtimeFiles.includes('markdown-sanitizer.js')) {
+    throw new Error('scripts/webui/markdown-sanitizer.js is missing');
+  }
   const files = {};
   for (const relative of runtimeFiles) {
+    if (path.extname(relative).toLowerCase() === '.cjs') {
+      throw new Error(`unexpected legacy source file in scripts/webui: ${relative}`);
+    }
     const absolute = path.resolve(webuiRoot, relative);
     if (!absolute.startsWith(path.resolve(webuiRoot) + path.sep)) {
       throw new Error(`manifest path escaped scripts/webui: ${relative}`);
@@ -88,19 +113,28 @@ if (process.argv.slice(2).includes('--manifest')) {
   process.exit(0);
 }
 
+const resolvedWebui = path.resolve(webuiRoot);
 const resolvedVendor = path.resolve(vendorRoot);
-if (!resolvedVendor.startsWith(path.resolve(webuiRoot) + path.sep)) {
+if (!resolvedVendor.startsWith(resolvedWebui + path.sep)) {
   throw new Error('vendor output escaped scripts/webui');
 }
-fs.rmSync(vendorRoot, { recursive: true, force: true });
+
+// Clean generated WebUI outputs while preserving tracked static scripts
+// (theme.js, mathjax-config.js, markdown-sanitizer.js).
+for (const generatedRel of ['vendor', 'chunks', 'assets', 'app.js', 'app.css', 'index.html', 'logo.svg', 'asset-manifest.json']) {
+  fs.rmSync(path.join(webuiRoot, generatedRel), { recursive: true, force: true });
+}
 fs.mkdirSync(fontRoot, { recursive: true });
 fs.mkdirSync(licenseRoot, { recursive: true });
 
-copyPackageFile('@alpinejs/collapse', 'dist/cdn.min.js', 'alpine-collapse.js');
-copyPackageFile('@alpinejs/csp', 'dist/cdn.min.js', 'alpine.js');
+const rootLogoPath = path.join(repoRoot, 'logo.svg');
+if (!fs.existsSync(rootLogoPath)) {
+  throw new Error(`missing unified project logo: ${rootLogoPath}`);
+}
+fs.copyFileSync(rootLogoPath, path.join(webuiRoot, 'logo.svg'));
+
 copyPackageFile('marked', 'lib/marked.umd.js', 'marked.js');
 copyPackageFile('mathjax-full', 'es5/tex-svg.js', 'mathjax-tex-svg.js');
-copyPackageFile('sortablejs', 'Sortable.min.js', 'sortable.js');
 
 const fontPackages = [
   ['@fontsource-variable/ibm-plex-sans', 'IBM Plex Sans Variable', 'IBM Plex Sans'],
@@ -125,48 +159,19 @@ for (const [name, sourceFamily, targetFamily] of fontPackages) {
   css = css
     .replaceAll(`font-family: '${sourceFamily}'`, `font-family: '${targetFamily}'`)
     .replaceAll('url(./files/', 'url(./fonts/');
-  fontCss.push(`/* ${name}@${packageVersions[name]} */\n${css.trim()}`);
+  fontCss.push(`/* ${name}@${vendorPackageVersions[name]} */\n${css.trim()}`);
 }
 fs.writeFileSync(path.join(vendorRoot, 'fonts.css'), `${fontCss.join('\n\n')}\n`, 'utf8');
 
-copyLicense('marked', 'LICENSE', 'marked.txt');
-copyLicense('mathjax-full', 'LICENSE', 'mathjax-full.txt');
-copyLicense('sortablejs', 'LICENSE', 'sortablejs.txt');
-copyLicense('tailwindcss', 'LICENSE', 'tailwindcss.txt');
-copyLicense('@tailwindcss/typography', 'LICENSE', 'tailwindcss-typography.txt');
-copyLicense('@fontsource-variable/ibm-plex-sans', 'LICENSE', 'ibm-plex-sans.txt');
-copyLicense('@fontsource-variable/jetbrains-mono', 'LICENSE', 'jetbrains-mono.txt');
-copyLicense('@fontsource-variable/noto-serif-sc', 'LICENSE', 'noto-serif-sc.txt');
+for (const [name, source, destination] of licenseTargets) {
+  copyLicense(name, source, destination);
+}
 
-const alpineLicense = `MIT License
-
-Copyright (c) 2019 Caleb Porzio
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-`;
-fs.writeFileSync(path.join(licenseRoot, 'alpinejs.txt'), alpineLicense, 'utf8');
-
-const notices = Object.entries(packageVersions)
+const notices = Object.entries(vendorPackageVersions)
   .map(([name, version]) => `${name}@${version}`)
   .join('\n');
 fs.writeFileSync(
   path.join(vendorRoot, 'THIRD_PARTY_NOTICES.txt'),
-  `ProbHub WebUI bundled dependencies\n\n${notices}\n\nFull license texts are in ./licenses/.\n`,
+  `ProbHub WebUI bundled offline dependencies\n\n${notices}\n\nReact, ReactDOM, Scheduler, Zustand, Lucide, and dnd-kit are bundled into app.js via Vite.\nFull license texts are in ./licenses/.\n`,
   'utf8'
 );

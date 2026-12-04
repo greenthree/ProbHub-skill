@@ -341,13 +341,13 @@ class UiCoverageTests(unittest.TestCase):
         self.assertEqual(after, before)
 
     def test_frontend_fetches_coverage_with_encoded_subtitle(self):
-        html = self.ui.HTML_TEMPLATE
         javascript = (self.ui.WEBUI_ASSET_DIR / "app.js").read_text(encoding="utf-8")
-        self.assertIn("/api/coverage", html + javascript)
-        self.assertIn("数据覆盖", html)
-        self.assertEqual(html.count("正式交付清单"), 1)
+        api_src = (ROOT / "webui" / "src" / "api" / "client.ts").read_text(encoding="utf-8")
+        self.assertIn("/api/coverage", javascript)
+        self.assertIn("数据覆盖", javascript)
+        self.assertIn("正式交付清单", javascript)
         self.assertRegex(
-            javascript,
+            api_src,
             r"fetch\(`?/api/coverage\?collection=\$\{encodeURIComponent\(",
         )
 

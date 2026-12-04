@@ -10,11 +10,7 @@ from .errors import ProbHubError
 
 
 WEBUI_ASSET_MANIFEST = "asset-manifest.json"
-WEBUI_SOURCE_ONLY_FILES = {
-    WEBUI_ASSET_MANIFEST,
-    "tailwind.config.cjs",
-    "tailwind.input.css",
-}
+WEBUI_SOURCE_ONLY_FILES = {WEBUI_ASSET_MANIFEST}
 
 
 def _webui_asset_digest(candidate, expected):
