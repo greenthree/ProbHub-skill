@@ -258,3 +258,37 @@ export type ActiveView = 'overview' | 'contest-health' | 'problem';
 export type ProblemTab = 'statement' | 'sandbox' | 'health' | 'coverage';
 export type ThemeMode = 'dark' | 'light';
 export type SaveStatus = '' | 'saving' | 'saved' | 'error' | 'conflict';
+
+export type WebUiActionName =
+  | 'remediation'
+  | 'lint'
+  | 'judge'
+  | 'judge-qa'
+  | 'sample-check'
+  | 'gen'
+  | 'stress'
+  | 'mutation'
+  | 'seal'
+  | 'assemble'
+  | 'package'
+  | 'verify-package';
+
+export interface WorkspacePackageItem {
+  path: string;
+  name: string;
+  size_bytes: number;
+  mtime: number;
+}
+
+export interface ActionTaskItem {
+  jobId: string;
+  action: WebUiActionName;
+  actionCode?: string | null;
+  problemId?: string | null;
+  label: string;
+  displayCommand: string;
+  status: 'queued' | 'running' | 'cancelling' | 'success' | 'failed' | 'cancelled';
+  startedAt: string;
+  logs: string;
+  result: Record<string, unknown> | null;
+}

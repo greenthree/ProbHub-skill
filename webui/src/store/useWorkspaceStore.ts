@@ -2,6 +2,9 @@ import { create } from 'zustand';
 import {
   cancelSandboxJob,
   cancelSubmissionJob,
+  cancelWorkspaceActionJob,
+  pollWorkspaceActionJob,
+  startWorkspaceAction,
   compilePreviewPdf,
   distributeContestPdfs,
   enqueueWriter,
@@ -20,6 +23,7 @@ import {
   startSubmissionJob,
 } from '../api/client';
 import type {
+  ActionTaskItem,
   ActiveView,
   CoverConfig,
   CoverageSummary,
@@ -31,6 +35,7 @@ import type {
   SandboxResult,
   SaveStatus,
   ThemeMode,
+  WebUiActionName,
 } from '../types/probhub';
 
 const DEFAULT_COVER: CoverConfig = {
@@ -113,6 +118,8 @@ interface WorkspaceState {
   submissionJobProblemId: string | null;
   submissionCache: Record<string, SubmissionCacheEntry>;
 
+  taskDrawerOpen: boolean;
+  actionTasks: ActionTaskItem[];
   toast: ToastState;
 
   // Actions
@@ -149,6 +156,16 @@ interface WorkspaceState {
   cancelSandbox: () => Promise<void>;
   runSubmission: (file: File) => Promise<void>;
   cancelSubmission: () => Promise<void>;
+  setTaskDrawerOpen: (open: boolean) => void;
+  runWorkspaceAction: (options: {
+    action: WebUiActionName;
+    label: string;
+    problemId?: string | null;
+    params?: Record<string, unknown>;
+    saveBeforeRun?: boolean;
+    openDrawer?: boolean;
+  }) => Promise<string | null>;
+  cancelWorkspaceAction: (jobId: string) => Promise<void>;
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -157,6 +174,7 @@ let savedResetTimer: ReturnType<typeof setTimeout> | null = null;
 let sandboxPollTimer: ReturnType<typeof setTimeout> | null = null;
 let submissionPollTimer: ReturnType<typeof setTimeout> | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+const actionPollTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let subtitleAbort: AbortController | null = null;
 
 export function problemJobKey(
@@ -410,6 +428,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     if (savedResetTimer) clearTimeout(savedResetTimer);
     if (sandboxPollTimer) clearTimeout(sandboxPollTimer);
     if (submissionPollTimer) clearTimeout(submissionPollTimer);
+    actionPollTimers.forEach((timer) => clearTimeout(timer));
+    actionPollTimers.clear();
     if (subtitleAbort) subtitleAbort.abort();
     subtitleAbort = new AbortController();
     const { signal } = subtitleAbort;
@@ -422,6 +442,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       pdfPageCount: 0,
       pdfRefresh: Date.now(),
       sandboxInfo: null,
+      actionTasks: [],
       sandboxRunning: false,
       sandboxCancelling: false,
       sandboxJobId: null,
@@ -456,6 +477,67 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     void get().loadPdfPages();
     void get().loadHealth();
     void get().loadCoverage();
+  }
+
+  async function pollAction(jobId: string, subtitle: string) {
+    try {
+      const data = await pollWorkspaceActionJob(jobId);
+      if (get().currentSubtitle !== subtitle) {
+        actionPollTimers.delete(jobId);
+        return;
+      }
+      if (!data.success) throw new Error(data.error || 'action job missing');
+      const status = data.status || 'running';
+      const isActive = status === 'queued' || status === 'running' || status === 'cancelling';
+
+      set((st) => ({
+        actionTasks: st.actionTasks.map((t) =>
+          t.jobId === jobId
+            ? {
+                ...t,
+                status,
+                logs: data.logs ?? t.logs,
+                result: data.result ?? t.result,
+                displayCommand: data.display_command ?? t.displayCommand,
+              }
+            : t
+        ),
+      }));
+
+      if (isActive) {
+        const timer = setTimeout(() => void pollAction(jobId, subtitle), 800);
+        actionPollTimers.set(jobId, timer);
+        return;
+      }
+
+      actionPollTimers.delete(jobId);
+      const finished = get().actionTasks.find((t) => t.jobId === jobId);
+      const label = finished?.label || data.action || '任务';
+      if (status === 'success') {
+        get().showToast(`${label} 执行完成`, 'success');
+        if (finished && (finished.action === 'seal' || finished.action === 'remediation' || finished.action === 'assemble')) {
+          set({ distributeRemediation: null });
+        }
+      } else if (status === 'cancelled') {
+        get().showToast(`${label} 已取消`, 'warning');
+      } else {
+        get().showToast(`${label} 执行失败，请在任务中心查看日志`, 'error', 6000);
+      }
+
+      if (get().currentSubtitle === subtitle) {
+        void get().loadHealth();
+        void get().loadCoverage();
+        void get().refreshSandboxInfo();
+        void get().loadPdfPages();
+      }
+    } catch {
+      actionPollTimers.delete(jobId);
+      set((st) => ({
+        actionTasks: st.actionTasks.map((t) =>
+          t.jobId === jobId ? { ...t, status: 'failed' } : t
+        ),
+      }));
+    }
   }
 
   return {
@@ -508,6 +590,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     submissionJobProblemId: null,
     submissionCache: {},
 
+    taskDrawerOpen: false,
+    actionTasks: [],
     toast: { show: false, msg: '', type: 'success' },
 
     toggleTheme: () => {
@@ -842,12 +926,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     },
 
     runSubmission: async (file) => {
-      const { currentSubtitle, selectedIdx, problems } = get();
+      const { currentSubtitle, selectedIdx } = get();
       if (!currentSubtitle || selectedIdx === null) return;
+      const saved = await get().saveNow();
+      if (!saved) return;
+      const { currentSubtitle: latestSubtitle, selectedIdx: latestIdx, problems } = get();
+      if (!latestSubtitle || latestSubtitle !== currentSubtitle || latestIdx === null) return;
 
-      const prob = problems[selectedIdx];
+      const prob = problems[latestIdx];
       const problemId = prob?._id ?? null;
-      const jobKey = problemJobKey(currentSubtitle, prob, selectedIdx);
+      const jobKey = problemJobKey(latestSubtitle, prob, latestIdx);
       if (submissionPollTimer) clearTimeout(submissionPollTimer);
 
       set((s) => ({
@@ -862,7 +950,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       }));
 
       try {
-        const { ok, data } = await startSubmissionJob(currentSubtitle, selectedIdx, file);
+        const { ok, data } = await startSubmissionJob(latestSubtitle, latestIdx, file);
         if (!ok || !data.success || !data.job_id) {
           const msg =
             data.code === 'queue_full'
@@ -871,7 +959,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
           throw new Error(msg);
         }
         set({ submissionJobId: data.job_id, submissionJobKey: jobKey, submissionJobProblemId: problemId });
-        void pollSubmission(data.job_id, jobKey, currentSubtitle);
+        void pollSubmission(data.job_id, jobKey, latestSubtitle);
       } catch (err) {
         set((s) => ({
           submissionRunning: false,
@@ -897,6 +985,79 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       try {
         const data = await cancelSubmissionJob(submissionJobId);
         if (!data.success) throw new Error(data.error || '取消失败');
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : '取消失败', 'error');
+      }
+    },
+
+    setTaskDrawerOpen: (open) => set({ taskDrawerOpen: open }),
+
+    runWorkspaceAction: async ({
+      action,
+      label,
+      problemId = null,
+      params = {},
+      saveBeforeRun = false,
+      openDrawer = true,
+    }) => {
+      const subtitle = get().currentSubtitle;
+      if (!subtitle) return null;
+      if (saveBeforeRun) {
+        const ok = await get().saveNow();
+        if (!ok || get().currentSubtitle !== subtitle) return null;
+      }
+
+      try {
+        const { ok, data } = await startWorkspaceAction(subtitle, action, {
+          problem_id: problemId,
+          params,
+        });
+        if (!ok || !data.success || !data.job_id) {
+          const msg =
+            data.code === 'queue_full'
+              ? '后台任务队列已满，请稍后重试。'
+              : data.error || `${label} 启动失败`;
+          get().showToast(msg, 'error', 6000);
+          return null;
+        }
+        if (get().currentSubtitle !== subtitle) {
+          return null;
+        }
+        const jobId = data.job_id;
+        const item: ActionTaskItem = {
+          jobId,
+          action,
+          actionCode: data.action_code ?? null,
+          problemId: data.problem_id ?? problemId,
+          label,
+          displayCommand: data.display_command || '',
+          status: 'queued',
+          startedAt: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+          logs: '',
+          result: null,
+        };
+        set((st) => ({
+          taskDrawerOpen: openDrawer ? true : st.taskDrawerOpen,
+          actionTasks: [item, ...st.actionTasks].slice(0, 32),
+        }));
+        void pollAction(jobId, subtitle);
+        return jobId;
+      } catch {
+        get().showToast(`${label} 请求失败`, 'error', 6000);
+        return null;
+      }
+    },
+
+    cancelWorkspaceAction: async (jobId) => {
+      try {
+        const data = await cancelWorkspaceActionJob(jobId);
+        if (!data.success) throw new Error(data.error || '取消失败');
+        const nextStatus = data.status || 'cancelling';
+        set((st) => ({
+          actionTasks: st.actionTasks.map((t) =>
+            t.jobId === jobId ? { ...t, status: nextStatus } : t
+          ),
+        }));
       } catch (err) {
         get().showToast(err instanceof Error ? err.message : '取消失败', 'error');
       }

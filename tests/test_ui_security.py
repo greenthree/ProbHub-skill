@@ -143,6 +143,8 @@ class UiSecurityTests(unittest.TestCase):
             ("/api/sandbox/job/" + "0" * 32 + "/cancel", None),
             ("/api/config/Contest", {}),
             ("/api/submission/job/" + "0" * 32 + "/cancel", None),
+            ("/api/actions/run", {}),
+            ("/api/actions/job/" + "0" * 32 + "/cancel", None),
         ]
         for path, payload in requests:
             with self.subTest(path=path):

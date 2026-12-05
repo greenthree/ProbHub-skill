@@ -6,6 +6,8 @@ import type {
   HealthSummary,
   SandboxProblemInfo,
   SandboxResult,
+  WebUiActionName,
+  WorkspacePackageItem,
 } from '../types/probhub';
 
 function getCsrfToken(): string {
@@ -227,6 +229,71 @@ export async function pollSubmissionJobStatus(jobId: string): Promise<{
 
 export async function cancelSubmissionJob(jobId: string): Promise<{ success: boolean; error?: string }> {
   const res = await fetch(`/api/submission/job/${jobId}/cancel`, {
+    method: 'POST',
+    headers: { 'X-ProbHub-CSRF': getCsrfToken() },
+  });
+  return res.json();
+}
+
+export async function fetchWorkspacePackages(subtitle: string): Promise<WorkspacePackageItem[]> {
+  const res = await fetch(`/api/actions/packages?subtitle=${encodeURIComponent(subtitle)}`);
+  const data = await res.json();
+  if (!res.ok || !data?.success) {
+    return [];
+  }
+  return Array.isArray(data.packages) ? data.packages : [];
+}
+
+export async function startWorkspaceAction(
+  subtitle: string,
+  action: WebUiActionName,
+  options?: { problem_id?: string | null; params?: Record<string, unknown> }
+): Promise<
+  ApiJsonResponse<{
+    job_id?: string;
+    status?: string;
+    action?: WebUiActionName;
+    action_code?: string | null;
+    problem_id?: string | null;
+    display_command?: string;
+  }>
+> {
+  return postWriterJson(
+    '/api/actions/run',
+    {
+      subtitle,
+      action,
+      problem_id: options?.problem_id ?? null,
+      params: options?.params ?? {},
+    },
+    1
+  );
+}
+
+export async function pollWorkspaceActionJob(jobId: string): Promise<{
+  success: boolean;
+  status?: 'queued' | 'running' | 'cancelling' | 'success' | 'failed' | 'cancelled';
+  action?: WebUiActionName;
+  action_code?: string | null;
+  problem_id?: string | null;
+  display_command?: string;
+  logs?: string;
+  result?: Record<string, unknown> | null;
+  error?: string;
+}> {
+  const res = await fetch(`/api/actions/job/${jobId}`);
+  return res.json();
+}
+
+export async function cancelWorkspaceActionJob(
+  jobId: string
+): Promise<{
+  success: boolean;
+  status?: 'queued' | 'running' | 'cancelling' | 'success' | 'failed' | 'cancelled';
+  cancelled?: boolean;
+  error?: string;
+}> {
+  const res = await fetch(`/api/actions/job/${jobId}/cancel`, {
     method: 'POST',
     headers: { 'X-ProbHub-CSRF': getCsrfToken() },
   });

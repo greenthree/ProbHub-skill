@@ -76,6 +76,7 @@
         "test_pdf_processing.py",
         "test_published_release.py",
         "test_skill_install.py",
+        "test_ui_actions.py",
         "test_ui_security.py",
         "test_ui_theme.py",
         "test_ui_coverage.py",

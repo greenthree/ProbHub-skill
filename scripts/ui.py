@@ -67,6 +67,11 @@ from probhub.webui_tasks import (
     WebUiTaskService,
 )
 from probhub.webui_server import BoundedThreadedWSGIServer
+from probhub.webui_actions import (
+    WebUiActionService,
+    build_action_command,
+    list_workspace_packages,
+)
 
 app = Flask(__name__)
 MAX_SUBMISSION_REQUEST_BYTES = MAX_SOURCE_BYTES + 64 * 1024
@@ -175,7 +180,7 @@ def protect_local_webui():
         token = request.headers.get("X-ProbHub-CSRF", "")
         if not hmac.compare_digest(token, WEBUI_CSRF_TOKEN):
             return _security_error("csrf_failed", "missing or invalid WebUI request token")
-    if request.path in {"/api/sandbox/run", "/api/submission/run"} and request.method == "POST":
+    if request.path in {"/api/sandbox/run", "/api/submission/run", "/api/actions/run"} and request.method == "POST":
         return _reserve_task_request()
 
 
@@ -654,6 +659,13 @@ SUBMISSION_JOBS = WEBUI_TASK_SERVICE.submission_jobs
 SUBMISSION_LOCK = WEBUI_TASK_SERVICE.submission_lock
 SUBMISSION_PROCESSES = WEBUI_TASK_SERVICE.submission_processes
 SUBMISSION_CANCEL_FILES = WEBUI_TASK_SERVICE.submission_cancel_files
+WEBUI_ACTION_SERVICE = WebUiActionService(
+    executor=WEBUI_TASK_EXECUTOR,
+    result_ttl=WEBUI_TASK_RESULT_TTL,
+    max_completed=WEBUI_TASK_MAX_COMPLETED,
+    execution_deadline=WEBUI_TASK_EXECUTION_DEADLINE,
+    log_bytes=WEBUI_TASK_LOG_BYTES,
+)
 
 
 def _task_service():
@@ -698,7 +710,9 @@ def sandbox_problem():
 @app.route('/api/sandbox/run', methods=['POST'])
 def sandbox_run():
     try:
-        payload = request.json or {}
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"success": False, "error": "JSON object body is required", "code": "invalid_payload"}), 400
         subtitle = payload.get("subtitle")
         index = int(payload.get("index", -1))
         if not subtitle:
@@ -803,6 +817,91 @@ def submission_cancel(job_id):
     return jsonify({"success": True, **state})
 
 
+@app.route('/api/actions/packages', methods=['GET'])
+def list_action_packages():
+    subtitle = request.args.get("subtitle")
+    if not subtitle:
+        return jsonify({"success": True, "packages": []})
+    try:
+        root, _ = _schema_workspace(subtitle)
+        return jsonify({"success": True, "packages": list_workspace_packages(root)})
+    except ProbHubError as exc:
+        return jsonify(_probhub_error_payload(exc)), 409
+    except Exception as exc:
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
+@app.route('/api/actions/run', methods=['POST'])
+def run_webui_action():
+    try:
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"success": False, "error": "JSON object body is required", "code": "invalid_payload"}), 400
+        subtitle = payload.get("subtitle")
+        action = payload.get("action")
+        problem_id = payload.get("problem_id")
+        raw_params = payload.get("params")
+        if raw_params is not None and not isinstance(raw_params, dict):
+            return jsonify({"success": False, "error": "params must be a JSON object", "code": "invalid_action_params"}), 400
+        params = raw_params or {}
+        if not subtitle:
+            return jsonify({"success": False, "error": "Missing subtitle", "code": "missing_subtitle"}), 400
+        root, workspace = _schema_workspace(subtitle)
+        command, meta = build_action_command(
+            root,
+            workspace,
+            action,
+            problem_id=problem_id,
+            params=params,
+        )
+        task_slot = _transfer_task_request()
+        WEBUI_ACTION_SERVICE.executor = WEBUI_TASK_EXECUTOR
+        accepted, job_id = WEBUI_ACTION_SERVICE.enqueue(
+            root,
+            command,
+            meta,
+            task_slot=task_slot,
+        )
+        if not accepted:
+            return _queue_full_response()
+        return jsonify({
+            "success": True,
+            "job_id": job_id,
+            "status": "queued",
+            "action": meta.get("action"),
+            "action_code": meta.get("action_code"),
+            "problem_id": meta.get("problem_id"),
+            "display_command": meta.get("display_command"),
+        })
+    except RequestEntityTooLarge:
+        raise
+    except ProbHubError as exc:
+        status = 409 if exc.code in {"migration_required", "unknown_subtitle", "build_busy"} else 400
+        return jsonify(_probhub_error_payload(exc)), status
+    except Exception as exc:
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
+@app.route('/api/actions/job/<job_id>', methods=['GET'])
+def get_webui_action_job(job_id):
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        return jsonify({"success": False, "error": "invalid job id"}), 400
+    payload = WEBUI_ACTION_SERVICE.get(job_id)
+    if payload is None:
+        return jsonify({"success": False, "error": "job not found"}), 404
+    return jsonify({"success": True, **payload})
+
+
+@app.route('/api/actions/job/<job_id>/cancel', methods=['POST'])
+def cancel_webui_action_job(job_id):
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        return jsonify({"success": False, "error": "invalid job id"}), 400
+    state = WEBUI_ACTION_SERVICE.cancel(job_id)
+    if state is None:
+        return jsonify({"success": False, "error": "job not found"}), 404
+    return jsonify({"success": True, **state})
+
+
 @app.route('/api/config/<subtitle>', methods=['GET'])
 def get_contest_config(subtitle):
     try:
@@ -888,6 +987,7 @@ def open_browser(url="http://127.0.0.1:33933"):
 
 
 def shutdown_webui_tasks():
+    WEBUI_ACTION_SERVICE.shutdown()
     _task_service().shutdown()
     WEBUI_PREVIEW_TEMP.cleanup()
 
