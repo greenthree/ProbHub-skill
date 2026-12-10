@@ -48,6 +48,7 @@
         "test_standard_output.py",
         "test_stress.py",
         "test_stress_against.py",
+        "test_stress_interactive_multipass.py",
         "test_submissions.py",
         "test_workspace_fixtures.py"
       ]
@@ -76,6 +77,7 @@
         "test_pdf_processing.py",
         "test_published_release.py",
         "test_skill_install.py",
+        "test_ui_actions.py",
         "test_ui_security.py",
         "test_ui_theme.py",
         "test_ui_coverage.py",

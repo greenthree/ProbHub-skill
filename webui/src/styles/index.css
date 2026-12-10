@@ -242,3 +242,35 @@ mjx-container[display="true"] {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Action Task Drawer & Remediation interactive utilities */
+.btn-danger-outline {
+  background: var(--danger-soft);
+  border: 1px solid transparent;
+  color: var(--danger);
+  transition: border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.btn-danger-outline:hover:not(:disabled) {
+  border-color: var(--danger);
+}
+
+@keyframes probhubShimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(220%); }
+}
+
+.shimmer-track {
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-elevated);
+}
+
+.shimmer-bar {
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  opacity: 0.65;
+  animation: probhubShimmer 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}

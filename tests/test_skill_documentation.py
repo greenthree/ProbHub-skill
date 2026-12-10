@@ -155,7 +155,7 @@ class SkillDocumentationTests(unittest.TestCase):
             "code/judge-qa/normal.cpp",
             "behavior: output-flood",
             "不能在 `expected` 中声明为 WA",
-            "Interactor 题不走普通 `gen` 或 `stress`",
+            "Interactor 题不走普通 `gen`",
             "不需要等待其他题",
         ):
             with self.subTest(marker=marker):

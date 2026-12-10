@@ -91,7 +91,31 @@ def _apply_cleanup_failure(result, cleanup):
     })
     if "status" in result:
         result["status"] = "FAIL"
+    if isinstance(result.get("transcript_view"), dict):
+        result["transcript_view"]["status"] = "FAIL"
     return result
+
+
+def build_transcript_view(
+    *,
+    mode,
+    status,
+    timeout_kind=None,
+    transcript_bytes=0,
+    transcript_limit=0,
+    transcript_truncated=False,
+    rounds=None,
+):
+    """Build the unified Transcript View Model shared by Core and WebUI."""
+    return {
+        "mode": str(mode or "interactive"),
+        "status": str(status or "FAIL"),
+        "timeout_kind": timeout_kind,
+        "transcript_bytes": max(int(transcript_bytes or 0), 0),
+        "transcript_limit": max(int(transcript_limit or 0), 0),
+        "transcript_truncated": bool(transcript_truncated),
+        "rounds": [dict(item) for item in (rounds or ())],
+    }
 
 
 def _feedback_message(feedback_dir, fallback="", limit_bytes=MAX_CHECKER_DIAGNOSTIC_BYTES):
@@ -503,12 +527,25 @@ def _interactive_result(
         entries = [dict(entry) for entry in transcript["entries"]]
         transcript_truncated = bool(transcript["truncated"])
         transcript_bytes = int(transcript.get("bytes", 0))
+        transcript_limit = int(transcript.get("limit", 0))
     else:
         with lock:
             entries = [dict(entry) for entry in transcript["entries"]]
             transcript_truncated = bool(transcript["truncated"])
             transcript_bytes = int(transcript.get("bytes", 0))
+            transcript_limit = int(transcript.get("limit", 0))
     result = dict(outcome)
+    bytes_in = int((traffic_evidence or {}).get("interactor_to_solution", 0))
+    bytes_out = int((traffic_evidence or {}).get("solution_to_interactor", 0))
+    round_summary = {
+        "index": 1,
+        "label": "Interactive Session",
+        "duration_ms": int(round(float(elapsed) * 1000.0)),
+        "bytes_in": bytes_in,
+        "bytes_out": bytes_out,
+        "status": result.get("status") or "FAIL",
+        "entries": entries,
+    }
     result.update({
         "time": float(elapsed),
         "memory": memory,
@@ -517,7 +554,17 @@ def _interactive_result(
         "traffic": dict(traffic_evidence or {}),
         "transcript": entries,
         "transcript_bytes": transcript_bytes,
+        "transcript_limit": transcript_limit,
         "transcript_truncated": transcript_truncated,
+        "transcript_view": build_transcript_view(
+            mode="interactive",
+            status=result.get("status") or "FAIL",
+            timeout_kind=timeout_kind,
+            transcript_bytes=transcript_bytes,
+            transcript_limit=transcript_limit,
+            transcript_truncated=transcript_truncated,
+            rounds=[round_summary],
+        ),
         "output_bytes": (
             int(traffic_evidence.get("solution_to_interactor", 0))
             + int(traffic_evidence.get("solution_stderr", 0))
@@ -1060,6 +1107,38 @@ def _multi_pass_validator_verdict(returncode, feedback_dir, fallback_message, di
     return parsed
 
 
+def _capture_offline_pass_entries(in_path, out_path, remaining_bytes):
+    """Capture bounded input/output entries for one offline multi-pass round."""
+    remaining = max(int(remaining_bytes), 0)
+    entries = []
+    used = 0
+    truncated = False
+    for direction, path in (
+        ("interactor_to_solution", Path(in_path)),
+        ("solution_to_interactor", Path(out_path)),
+    ):
+        if not path.is_file():
+            continue
+        try:
+            with path.open("rb") as stream:
+                raw = stream.read(remaining + 1)
+        except OSError:
+            continue
+        if len(raw) > remaining:
+            truncated = True
+            saved = raw[:remaining]
+        else:
+            saved = raw
+        used += len(saved)
+        remaining -= len(saved)
+        if saved:
+            entries.append({
+                "direction": direction,
+                "data": saved.decode("utf-8", errors="replace"),
+            })
+    return entries, used, truncated
+
+
 def execute_multi_pass_session(
     contestant_command,
     output_validator_command,
@@ -1085,17 +1164,22 @@ def execute_multi_pass_session(
     max_memory = None
     memory_enforced = False
     all_transcripts = []
-    remaining_transcript_bytes = max(int(transcript_limit), 0)
+    rounds_summary = []
+    transcript_limit_val = max(int(transcript_limit), 0)
+    remaining_transcript_bytes = transcript_limit_val
+    total_transcript_bytes = 0
     transcript_truncated = False
     passes_executed = 0
     result = None
     cancelled_error = None
     max_output_bytes = 0
+    mode_name = "multi-pass-interactive" if interactive else "multi-pass"
 
     def _finish(status, message="", *, failure_kind=None, actor="session", pass_num=None,
                 reason="completed", extra=None):
         nonlocal result
         prefixed = f"[Pass {pass_num}] {message}".strip() if (pass_num and message) else (message or "")
+        timeout_kind = (extra or {}).get("timeout_kind")
         result = {
             "status": status,
             "verdict": status if status in {"AC", "WA", "TLE", "MLE", "OLE", "RE"} else None,
@@ -1109,7 +1193,19 @@ def execute_multi_pass_session(
             "message": prefixed,
             "passes_executed": passes_executed,
             "transcript": all_transcripts,
+            "transcript_bytes": total_transcript_bytes,
+            "transcript_limit": transcript_limit_val,
             "transcript_truncated": transcript_truncated,
+            "rounds": list(rounds_summary),
+            "transcript_view": build_transcript_view(
+                mode=mode_name,
+                status=status,
+                timeout_kind=timeout_kind,
+                transcript_bytes=total_transcript_bytes,
+                transcript_limit=transcript_limit_val,
+                transcript_truncated=transcript_truncated,
+                rounds=rounds_summary,
+            ),
             "output_bytes": max_output_bytes,
         }
         if extra:
@@ -1166,10 +1262,24 @@ def execute_multi_pass_session(
                     max_memory = res["memory"] if max_memory is None else max(max_memory, res["memory"])
                 memory_enforced = memory_enforced or bool(res.get("memory_enforced"))
                 max_output_bytes = max(max_output_bytes, res.get("output_bytes") or 0)
-                remaining_transcript_bytes = max(0, remaining_transcript_bytes - (res.get("transcript_bytes") or 0))
-                for entry in res.get("transcript") or []:
+                pass_bytes = int(res.get("transcript_bytes") or 0)
+                total_transcript_bytes += pass_bytes
+                remaining_transcript_bytes = max(0, remaining_transcript_bytes - pass_bytes)
+                pass_entries = [dict(entry) for entry in (res.get("transcript") or [])]
+                for entry in pass_entries:
                     all_transcripts.append({"pass": pass_num, **entry})
                 transcript_truncated = transcript_truncated or bool(res.get("transcript_truncated"))
+                traffic = res.get("traffic") or {}
+                round_entry = {
+                    "index": pass_num,
+                    "label": f"Pass {pass_num}",
+                    "duration_ms": int(round(float(res.get("time") or 0.0) * 1000.0)),
+                    "bytes_in": int(traffic.get("interactor_to_solution", 0)),
+                    "bytes_out": int(traffic.get("solution_to_interactor", 0)),
+                    "status": res.get("status") or "FAIL",
+                    "entries": pass_entries,
+                }
+                rounds_summary.append(round_entry)
 
                 exit_codes = res.get("exit_codes") or {}
                 val_rc = exit_codes.get("interactor")
@@ -1187,6 +1297,7 @@ def execute_multi_pass_session(
                 if status not in {"AC", "WA", "FAIL"} and val_rc == 43 and output_path_size(feedback_dir / "nextpass.in")[1]:
                     sigpipe_on_wa = True  # The invalid validator continuation takes precedence over RE.
                 if status not in {"AC", "WA"} and not sigpipe_on_wa:
+                    round_entry["status"] = status
                     return _finish(
                         status,
                         res.get("message") or status,
@@ -1203,9 +1314,11 @@ def execute_multi_pass_session(
                     res.get("message") or "",
                     diagnostic_limit_bytes,
                 )
+                round_entry["status"] = parsed["status"]
             else:
                 pass_out = runtime_dir / "contestant.stdout"
                 pass_err = runtime_dir / "contestant.stderr"
+                pass_in_bytes = output_path_size(current_in)[0]
                 user_exec = run_managed_to_files(
                     _command_list(contestant_command),
                     input_path=current_in,
@@ -1219,6 +1332,26 @@ def execute_multi_pass_session(
                     env=env,
                     cancel_check=cancel_check,
                 )
+                pass_out_bytes = output_path_size(pass_out)[0]
+                pass_entries, pass_used, pass_truncated = _capture_offline_pass_entries(
+                    current_in, pass_out, remaining_transcript_bytes
+                )
+                total_transcript_bytes += pass_used
+                remaining_transcript_bytes = max(0, remaining_transcript_bytes - pass_used)
+                transcript_truncated = transcript_truncated or pass_truncated
+                for entry in pass_entries:
+                    all_transcripts.append({"pass": pass_num, **entry})
+                round_entry = {
+                    "index": pass_num,
+                    "label": f"Pass {pass_num}",
+                    "duration_ms": int(round(float(user_exec.get("time") or 0.0) * 1000.0)),
+                    "bytes_in": int(pass_in_bytes),
+                    "bytes_out": int(pass_out_bytes),
+                    "status": "AC",
+                    "entries": pass_entries,
+                }
+                rounds_summary.append(round_entry)
+
                 max_time = max(max_time, float(user_exec.get("time") or 0.0))
                 if user_exec.get("memory") is not None:
                     max_memory = user_exec["memory"] if max_memory is None else max(max_memory, user_exec["memory"])
@@ -1227,15 +1360,19 @@ def execute_multi_pass_session(
 
                 reason = user_exec.get("reason") or "completed"
                 if reason == "cancelled":
+                    round_entry["status"] = "cancelled"
                     raise ProcessCancelled(user_exec.get("message") or "execution cancelled")
                 if reason in _RESOURCE_LIMIT_REASONS:
                     status = classify_process_status(user_exec, memory_limit_mb)
+                    round_entry["status"] = status
                     return _finish(status, user_exec.get("message") or reason, reason=reason,
                                    failure_kind="resource_limit", actor="contestant", pass_num=pass_num)
                 if reason != "completed":
+                    round_entry["status"] = "FAIL"
                     return managed_failure(user_exec, "contestant", pass_num)
                 if user_exec.get("returncode") != 0:
                     status = classify_process_status(user_exec, memory_limit_mb)
+                    round_entry["status"] = status
                     stderr_text = ""
                     try:
                         stderr_text = read_bounded_text(pass_err, diagnostic_limit_bytes)["text"].strip()
@@ -1274,8 +1411,10 @@ def execute_multi_pass_session(
                 )
                 val_reason = val_exec.get("reason") or "completed"
                 if val_reason == "cancelled":
+                    round_entry["status"] = "cancelled"
                     raise ProcessCancelled(val_exec.get("message") or "execution cancelled")
                 if val_reason != "completed":
+                    round_entry["status"] = "FAIL"
                     return managed_failure(val_exec, "output_validator", pass_num)
                 val_stderr_text = ""
                 try:
@@ -1288,6 +1427,7 @@ def execute_multi_pass_session(
                     val_stderr_text,
                     diagnostic_limit_bytes,
                 )
+                round_entry["status"] = parsed["status"]
 
             if parsed["status"] == "FAIL":
                 return _finish(
@@ -1309,6 +1449,7 @@ def execute_multi_pass_session(
                 return _finish("AC", parsed["message"], pass_num=pass_num if parsed["message"] else None)
 
             if pass_num == max_passes:
+                round_entry["status"] = "FAIL"
                 return _finish(
                     "FAIL",
                     f"output validator produced more passes than allowed (max_passes={max_passes})",

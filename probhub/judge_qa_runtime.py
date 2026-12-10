@@ -922,6 +922,8 @@ def _run_interactor_qa(
     config,
     limits,
     cancellation,
+    *,
+    transcript_views=None,
 ):
     interactive_limits = (
         {
@@ -959,6 +961,12 @@ def _run_interactor_qa(
         summary = _interactor_summary(case, result)
         summary["transcript"]["limit"] = transcript_limit
         summaries.append(summary)
+        if (
+            transcript_views is not None
+            and isinstance(result.get("transcript_view"), dict)
+            and case.get("id")
+        ):
+            transcript_views[str(case["id"])] = result["transcript_view"]
         if summary["infrastructure_failed"]:
             return summaries, "infrastructure-failed"
     if any(not item["matched"] for item in summaries):
@@ -1083,6 +1091,7 @@ def _execute_snapshot(
     cancellation,
     *,
     compile_cache=None,
+    transcript_views=None,
 ):
     limits = _runtime_limits(config)
     build_dir = Path(snapshot_problem) / ".judge-qa-build"
@@ -1144,6 +1153,7 @@ def _execute_snapshot(
             config,
             limits,
             cancellation,
+            transcript_views=transcript_views,
         )
         probes = []
     return limits, validators, compiled, cases, probes, status
@@ -1232,6 +1242,7 @@ def judge_qa_problem(
             execution = None
             execution_error = None
             cleanup_error = None
+            transcript_views = {}
             try:
                 copied_config, copied_report = _create_snapshot(
                     problem_dir,
@@ -1247,6 +1258,7 @@ def judge_qa_problem(
                     copied_report,
                     cancellation,
                     compile_cache=compile_cache,
+                    transcript_views=transcript_views,
                 )
                 _, _, snapshot_identity = _live_identity(
                     snapshot_problem, cancellation
@@ -1304,6 +1316,7 @@ def judge_qa_problem(
                     probes=probes,
                     validators=validators,
                     cache=_compile_cache_summary(compile_cache),
+                    **({"transcript_views": transcript_views} if transcript_views else {}),
                 )
             elapsed = time.monotonic() - started
             evidence = _build_evidence(
@@ -1329,6 +1342,7 @@ def judge_qa_problem(
                 evidence_path=str(_evidence_path(problem_dir)),
                 evidence_published=True,
                 cache=_compile_cache_summary(compile_cache),
+                **({"transcript_views": transcript_views} if transcript_views else {}),
             )
     except ProcessCancelled as exc:
         if cancellation.cause == "overall_timeout":

@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "files": {
-    "app.css": "sha256-text-lf:4c3e6f18a11ca7cd60ae174b27024365041eee1262388d43153c863dc09e0589",
-    "app.js": "sha256-text-lf:cd772b67f88949030ddda461d51d407a8cf0da4b2db1d81be8ea8e9d43889d55",
+    "app.css": "sha256-text-lf:8d6b8d9aee9788b3e014976af528f2d207cf9870b9665df983ecd756304bef57",
+    "app.js": "sha256-text-lf:136039c5a07865953c9982cfc60f048a0c3f710cf25e32e5d5bbfffdea16c326",
     "index.html": "sha256-text-lf:8d5b9bf91e65fdc33b2a3279d0736e3e31ada3b2656841594e506ac666cb232c",
     "logo.svg": "sha256-text-lf:155c7cb23b0c1068c70456fa206a818d54421b494c077f9c2b47e45680f4aa8b",
     "markdown-sanitizer.js": "sha256-text-lf:08b06b90e4d472f18b1f03cfd82c12f3046913e9025df1d8f0870b3d8cff4bd0",

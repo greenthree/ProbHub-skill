@@ -10,8 +10,8 @@ import { StatementTab } from './StatementTab';
 const TABS: Array<{ id: ProblemTab; label: string; Icon: typeof FileEdit }> = [
   { id: 'statement', label: '题面编辑', Icon: FileEdit },
   { id: 'sandbox', label: '沙箱评测', Icon: PlayCircle },
-  { id: 'health', label: '健康诊断', Icon: Activity },
-  { id: 'coverage', label: '数据覆盖', Icon: Layers },
+  { id: 'health', label: '健康与封存', Icon: Activity },
+  { id: 'coverage', label: '数据与测试', Icon: Layers },
 ];
 
 export function ProblemStudio() {

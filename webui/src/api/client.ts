@@ -6,6 +6,10 @@ import type {
   HealthSummary,
   SandboxProblemInfo,
   SandboxResult,
+  StressCounterexampleDetail,
+  StressCounterexampleSummary,
+  WebUiActionName,
+  WorkspacePackageItem,
 } from '../types/probhub';
 
 function getCsrfToken(): string {
@@ -227,6 +231,112 @@ export async function pollSubmissionJobStatus(jobId: string): Promise<{
 
 export async function cancelSubmissionJob(jobId: string): Promise<{ success: boolean; error?: string }> {
   const res = await fetch(`/api/submission/job/${jobId}/cancel`, {
+    method: 'POST',
+    headers: { 'X-ProbHub-CSRF': getCsrfToken() },
+  });
+  return res.json();
+}
+
+export async function fetchWorkspacePackages(subtitle: string): Promise<WorkspacePackageItem[]> {
+  const res = await fetch(`/api/actions/packages?subtitle=${encodeURIComponent(subtitle)}`);
+  const data = await res.json();
+  if (!res.ok || !data?.success) {
+    return [];
+  }
+  return Array.isArray(data.packages) ? data.packages : [];
+}
+
+export async function fetchStressArtifacts(
+  subtitle: string,
+  problemId: string
+): Promise<{
+  artifacts: StressCounterexampleSummary[];
+  latest: StressCounterexampleDetail | null;
+}> {
+  const res = await fetch(
+    `/api/actions/stress-artifacts?subtitle=${encodeURIComponent(subtitle)}&problem_id=${encodeURIComponent(problemId)}`
+  );
+  const data = await res.json();
+  if (!res.ok || !data?.success) {
+    return { artifacts: [], latest: null };
+  }
+  return {
+    artifacts: Array.isArray(data.artifacts) ? data.artifacts : [],
+    latest: data.latest ?? null,
+  };
+}
+
+export async function fetchStressArtifactDetail(
+  subtitle: string,
+  problemId: string,
+  artifact: string
+): Promise<StressCounterexampleDetail | null> {
+  const res = await fetch(
+    `/api/actions/stress-artifact?subtitle=${encodeURIComponent(subtitle)}&problem_id=${encodeURIComponent(problemId)}&artifact=${encodeURIComponent(artifact)}`
+  );
+  const data = await res.json();
+  if (!res.ok || !data?.success) {
+    return null;
+  }
+  return {
+    artifact: data.artifact,
+    path: data.path,
+    metadata: data.metadata || {},
+    accepted_transcript: data.accepted_transcript ?? null,
+    brute_transcript: data.brute_transcript ?? null,
+  };
+}
+
+export async function startWorkspaceAction(
+  subtitle: string,
+  action: WebUiActionName,
+  options?: { problem_id?: string | null; params?: Record<string, unknown> }
+): Promise<
+  ApiJsonResponse<{
+    job_id?: string;
+    status?: string;
+    action?: WebUiActionName;
+    action_code?: string | null;
+    problem_id?: string | null;
+    display_command?: string;
+  }>
+> {
+  return postWriterJson(
+    '/api/actions/run',
+    {
+      subtitle,
+      action,
+      problem_id: options?.problem_id ?? null,
+      params: options?.params ?? {},
+    },
+    1
+  );
+}
+
+export async function pollWorkspaceActionJob(jobId: string): Promise<{
+  success: boolean;
+  status?: 'queued' | 'running' | 'cancelling' | 'success' | 'failed' | 'cancelled';
+  action?: WebUiActionName;
+  action_code?: string | null;
+  problem_id?: string | null;
+  display_command?: string;
+  logs?: string;
+  result?: Record<string, unknown> | null;
+  error?: string;
+}> {
+  const res = await fetch(`/api/actions/job/${jobId}`);
+  return res.json();
+}
+
+export async function cancelWorkspaceActionJob(
+  jobId: string
+): Promise<{
+  success: boolean;
+  status?: 'queued' | 'running' | 'cancelling' | 'success' | 'failed' | 'cancelled';
+  cancelled?: boolean;
+  error?: string;
+}> {
+  const res = await fetch(`/api/actions/job/${jobId}/cancel`, {
     method: 'POST',
     headers: { 'X-ProbHub-CSRF': getCsrfToken() },
   });

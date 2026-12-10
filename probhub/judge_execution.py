@@ -480,7 +480,10 @@ def run_interactive_testcase(
     )
     details = {
         "transcript": result.get("transcript", []),
+        "transcript_bytes": result.get("transcript_bytes", 0),
+        "transcript_limit": result.get("transcript_limit", transcript_limit),
         "transcript_truncated": result.get("transcript_truncated", False),
+        "transcript_view": result.get("transcript_view"),
         "output_bytes": result.get("output_bytes"),
         "termination_reason": result.get("termination_reason"),
         "verdict": result.get("verdict"),
@@ -541,7 +544,11 @@ def run_multi_pass_testcase(
         "output_bytes": result.get("output_bytes"),
         "cleanup": result.get("cleanup"),
         "transcript": result.get("transcript", []),
+        "transcript_bytes": result.get("transcript_bytes", 0),
+        "transcript_limit": result.get("transcript_limit", transcript_limit),
         "transcript_truncated": result.get("transcript_truncated", False),
+        "transcript_view": result.get("transcript_view"),
+        "rounds": result.get("rounds"),
         "termination_reason": result.get("termination_reason"),
         "verdict": result.get("verdict"),
         "execution_status": result.get("execution_status"),

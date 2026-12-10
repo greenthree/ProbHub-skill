@@ -16,7 +16,7 @@ from pathlib import Path
 from .build_lock import workspace_build_lock
 from .errors import ProbHubError
 from .io import normalize_newlines, read_yaml, write_json, write_yaml
-from .judge_planning import configured_judge_type
+from .judge_planning import configured_judge_type, multi_pass_options
 from .output_compare import compare_standard_output
 from .process_control import (
     DEFAULT_PROCESS_LIMIT,
@@ -27,7 +27,12 @@ from .process_control import (
     check_cancellation,
     run_managed_to_files,
 )
-from .special_judges import MAX_CHECKER_DIAGNOSTIC_BYTES, run_checker_to_files
+from .special_judges import (
+    MAX_CHECKER_DIAGNOSTIC_BYTES,
+    execute_interactive_session,
+    execute_multi_pass_session,
+    run_checker_to_files,
+)
 from .transactions import (
     TRANSACTION_PHASE_COMMITTED,
     TRANSACTION_PHASE_PREPARED,
@@ -92,11 +97,12 @@ def _resolve_problem_file(problem_dir, value, label):
 
 def _stress_config(problem_dir, config, against=None):
     judge_type = configured_judge_type(config)
-    if judge_type not in {"standard", "custom"}:
+    if judge_type not in {"standard", "custom", "interactive", "multi-pass"}:
         raise ProbHubError(f"probhub stress does not support {judge_type} judging")
     stress = config.get("stress")
     if not isinstance(stress, dict):
         raise ProbHubError("stress configuration is required in probhub.yaml")
+    judge = config.get("judge") or {}
     generator_rel = stress.get("generator")
     accepted_rel = stress.get("accepted") or _first_solution(config, "accepted")
     if against is not None:
@@ -105,12 +111,45 @@ def _stress_config(problem_dir, config, against=None):
         brute_rel = against
     else:
         brute_rel = stress.get("brute") or _first_solution(config, "brute")
-    validator_rel = ((config.get("judge") or {}).get("validator"))
-    checker_rel = ((config.get("judge") or {}).get("checker")) if judge_type == "custom" else None
+    validator_rel = judge.get("validator")
+    checker_rel = judge.get("checker") if judge_type == "custom" else None
+    interactor_rel = judge.get("interactor") if judge_type == "interactive" else None
+    output_validator_rel = judge.get("output_validator") if judge_type == "multi-pass" else None
     if judge_type == "custom" and not checker_rel:
         raise ProbHubError(
             "judge.type custom requires judge.checker before running stress"
         )
+    if judge_type == "interactive" and not interactor_rel:
+        raise ProbHubError(
+            "judge.type interactive requires judge.interactor before running stress"
+        )
+    if judge_type == "multi-pass" and not output_validator_rel:
+        raise ProbHubError(
+            "judge.type multi-pass requires judge.output_validator before running stress"
+        )
+    max_passes = None
+    multi_pass_interactive = False
+    if judge_type == "multi-pass":
+        try:
+            max_passes, multi_pass_interactive = multi_pass_options(judge)
+        except ValueError as exc:
+            raise ProbHubError(str(exc)) from exc
+    idle_limit = None
+    transcript_limit = 65536
+    if judge_type in {"interactive", "multi-pass"}:
+        interactive_cfg = judge.get("interactive") or {}
+        if not isinstance(interactive_cfg, dict):
+            raise ProbHubError("judge.interactive must be a mapping before running stress")
+        if interactive_cfg.get("idle_limit") is not None:
+            idle_limit = _positive_number(
+                interactive_cfg.get("idle_limit"), "judge.interactive.idle_limit"
+            )
+        raw_transcript_limit = interactive_cfg.get("transcript_limit", 65536)
+        if not _is_int(raw_transcript_limit) or raw_transcript_limit < 0:
+            raise ProbHubError(
+                "judge.interactive.transcript_limit must be a non-negative integer before running stress"
+            )
+        transcript_limit = raw_transcript_limit
     args = stress.get("args", ["{seed}"])
     if isinstance(args, str):
         args = [args]
@@ -140,6 +179,13 @@ def _stress_config(problem_dir, config, against=None):
         raise ProbHubError("limits.processes must be a positive integer before running stress")
     if not _is_int(memory_limit) or memory_limit <= 0:
         raise ProbHubError("limits.memory must be a positive integer before running stress")
+    brute_optional = judge_type in {"interactive", "multi-pass"} and against is None
+    if brute_optional and not brute_rel:
+        brute_path = None
+    else:
+        brute_path = _resolve_problem_file(
+            problem_dir, brute_rel, "against" if against is not None else "brute"
+        )
     return {
         "judge_type": judge_type,
         "generator_rel": str(generator_rel) if generator_rel else None,
@@ -147,13 +193,23 @@ def _stress_config(problem_dir, config, against=None):
         "brute_rel": str(brute_rel) if brute_rel else None,
         "validator_rel": str(validator_rel) if validator_rel else None,
         "checker_rel": str(checker_rel) if checker_rel else None,
+        "interactor_rel": str(interactor_rel) if interactor_rel else None,
+        "output_validator_rel": str(output_validator_rel) if output_validator_rel else None,
         "generator": _resolve_problem_file(problem_dir, generator_rel, "generator"),
         "accepted": _resolve_problem_file(problem_dir, accepted_rel, "accepted"),
-        "brute": _resolve_problem_file(
-            problem_dir, brute_rel, "against" if against is not None else "brute"
-        ),
+        "brute": brute_path,
         "validator": _resolve_problem_file(problem_dir, validator_rel, "validator"),
         "checker": _resolve_problem_file(problem_dir, checker_rel, "checker") if checker_rel else None,
+        "interactor": _resolve_problem_file(problem_dir, interactor_rel, "interactor") if interactor_rel else None,
+        "output_validator": (
+            _resolve_problem_file(problem_dir, output_validator_rel, "output_validator")
+            if output_validator_rel
+            else None
+        ),
+        "idle_limit": idle_limit,
+        "transcript_limit": transcript_limit,
+        "max_passes": max_passes,
+        "multi_pass_interactive": multi_pass_interactive,
         "args": [str(item) for item in args],
         "rounds": configured_rounds,
         "time_limit": time_limit,
@@ -462,6 +518,143 @@ def _comparison(
     }
 
 
+def _is_session_infrastructure(result):
+    """Return True if an interactive or multi-pass session failed in judge/control infra."""
+    if not isinstance(result, dict):
+        return True
+    status = result.get("status")
+    if status == "FAIL":
+        return True
+    if result.get("reason") == PROCESS_CLEANUP_FAILED or result.get("termination_reason") == PROCESS_CLEANUP_FAILED:
+        return True
+    if result.get("failure_kind") in {"judge_failure", "cleanup_failure", "control_failure", "startup_failure"}:
+        return True
+    if status != "AC" and result.get("actor") in {"interactor", "output_validator", "supervisor"}:
+        return True
+    cleanup = result.get("cleanup")
+    if isinstance(cleanup, dict) and not cleanup.get("ok", True):
+        return True
+    return False
+
+
+def _session_infra_reason(role, judge_type, result):
+    if (
+        result.get("reason") == PROCESS_CLEANUP_FAILED
+        or result.get("termination_reason") == PROCESS_CLEANUP_FAILED
+        or result.get("failure_kind") == "cleanup_failure"
+        or (isinstance(result.get("cleanup"), dict) and not result["cleanup"].get("ok", True))
+    ):
+        return f"{role}_process_cleanup_failed"
+    if result.get("reason") == "output_control_error" or result.get("failure_kind") == "control_failure":
+        return f"{role}_output_control_failed"
+    actor = result.get("actor")
+    if actor == "interactor" or judge_type == "interactive":
+        return "interactor_failed"
+    if actor == "output_validator" or judge_type == "multi-pass":
+        return "output_validator_failed"
+    return f"{role}_infrastructure_failed"
+
+
+def _execute_candidate(
+    problem_dir,
+    configured,
+    commands,
+    role,
+    input_data,
+    round_dir,
+    *,
+    time_limit_override=None,
+    memory_limit_override=None,
+    cancel_check=None,
+):
+    """Run one candidate solution according to configured judge_type."""
+    judge_type = configured.get("judge_type", "standard")
+    effective_time = configured["time_limit"] if time_limit_override is None else time_limit_override
+    effective_memory = configured["memory_limit"] if memory_limit_override is None else memory_limit_override
+    if judge_type in {"standard", "custom"}:
+        return _run(
+            commands[role],
+            input_data,
+            effective_time,
+            problem_dir,
+            effective_memory,
+            configured["output_limit"],
+            configured["process_limit"],
+            cancel_check=cancel_check,
+        )
+
+    role_dir = Path(round_dir) / role
+    role_dir.mkdir(parents=True, exist_ok=True)
+    input_path = role_dir / "input.in"
+    answer_path = role_dir / "answer.ans"
+    input_path.write_bytes(input_data)
+    answer_path.write_bytes(b"")
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+
+    if judge_type == "interactive":
+        res = execute_interactive_session(
+            commands[role],
+            commands["interactor"],
+            input_path,
+            answer_path,
+            work_dir=role_dir,
+            time_limit=effective_time,
+            memory_limit_mb=effective_memory,
+            idle_limit=configured["idle_limit"],
+            transcript_limit=configured["transcript_limit"],
+            output_limit_bytes=int(configured["output_limit"] * MIB),
+            process_limit=configured["process_limit"],
+            env=env,
+            cancel_check=cancel_check,
+        )
+    else:
+        res = execute_multi_pass_session(
+            commands[role],
+            commands["output_validator"],
+            input_path,
+            answer_path,
+            max_passes=configured["max_passes"],
+            interactive=configured["multi_pass_interactive"],
+            work_dir=role_dir,
+            time_limit=effective_time,
+            memory_limit_mb=effective_memory,
+            idle_limit=configured["idle_limit"],
+            transcript_limit=configured["transcript_limit"],
+            output_limit_bytes=int(configured["output_limit"] * MIB),
+            process_limit=configured["process_limit"],
+            env=env,
+            cancel_check=cancel_check,
+        )
+
+    status = res.get("status") or "FAIL"
+    message = res.get("message") or ""
+    return {
+        "status": status,
+        "reason": res.get("termination_reason") or res.get("execution_status") or "completed",
+        "execution_status": res.get("execution_status"),
+        "failure_kind": res.get("failure_kind"),
+        "actor": res.get("actor"),
+        "time": float(res.get("time") or 0.0),
+        "memory": res.get("memory"),
+        "memory_enforced": bool(res.get("memory_enforced")),
+        "output_bytes": int(res.get("output_bytes") or 0),
+        "output_truncated": False,
+        "timeout_kind": res.get("timeout_kind"),
+        "passes_executed": res.get("passes_executed"),
+        "transcript": res.get("transcript", []),
+        "transcript_bytes": int(res.get("transcript_bytes") or 0),
+        "transcript_limit": int(res.get("transcript_limit") or configured["transcript_limit"]),
+        "transcript_truncated": bool(res.get("transcript_truncated")),
+        "transcript_view": res.get("transcript_view"),
+        "cleanup": res.get("cleanup"),
+        "exit_codes": res.get("exit_codes"),
+        "stdout": b"",
+        "stderr": message.encode("utf-8", errors="replace") if status != "AC" and message else b"",
+        "message": message,
+    }
+
+
 def _round_once(
     problem_dir,
     configured,
@@ -517,9 +710,110 @@ def _round_once(
             "generator_args": generator_args,
         }
 
-    accepted = _run(
-        commands["accepted"], input_data, configured["time_limit"], problem_dir,
-        configured["memory_limit"], configured["output_limit"], configured["process_limit"],
+    judge_type = configured.get("judge_type", "standard")
+    if judge_type in {"interactive", "multi-pass"}:
+        accepted = _execute_candidate(
+            problem_dir,
+            configured,
+            commands,
+            "accepted",
+            input_data,
+            round_dir,
+            cancel_check=cancel_check,
+        )
+        if _is_session_infrastructure(accepted):
+            return {
+                "ok": False,
+                "kind": "infrastructure",
+                "reason": _session_infra_reason("accepted", judge_type, accepted),
+                "message": accepted["message"],
+                "input": input_data,
+                "generator": generator,
+                "validator": validator,
+                "accepted": accepted,
+                "generator_args": generator_args,
+            }
+        if accepted["status"] != "AC":
+            return {
+                "ok": False,
+                "kind": "counterexample",
+                "reason": f"accepted_{accepted['status'].lower()}",
+                "message": accepted["message"],
+                "input": input_data,
+                "generator": generator,
+                "validator": validator,
+                "accepted": accepted,
+                "generator_args": generator_args,
+            }
+
+        if commands.get("brute") is None:
+            return {
+                "ok": True,
+                "kind": "match",
+                "reason": "session_accepted",
+                "message": accepted.get("message", ""),
+                "input": input_data,
+                "generator": generator,
+                "validator": validator,
+                "accepted": accepted,
+                "generator_args": generator_args,
+            }
+
+        brute = _execute_candidate(
+            problem_dir,
+            configured,
+            commands,
+            "brute",
+            input_data,
+            round_dir,
+            cancel_check=cancel_check,
+        )
+        if _is_session_infrastructure(brute):
+            return {
+                "ok": False,
+                "kind": "infrastructure",
+                "reason": _session_infra_reason("brute", judge_type, brute),
+                "message": brute["message"],
+                "input": input_data,
+                "generator": generator,
+                "validator": validator,
+                "accepted": accepted,
+                "brute": brute,
+                "generator_args": generator_args,
+            }
+        if brute["status"] != "AC":
+            return {
+                "ok": False,
+                "kind": "counterexample",
+                "reason": f"brute_{brute['status'].lower()}",
+                "message": brute["message"],
+                "input": input_data,
+                "generator": generator,
+                "validator": validator,
+                "accepted": accepted,
+                "brute": brute,
+                "generator_args": generator_args,
+            }
+        return {
+            "ok": True,
+            "kind": "match",
+            "reason": "both_accepted",
+            "message": "",
+            "input": input_data,
+            "generator": generator,
+            "validator": validator,
+            "accepted": accepted,
+            "brute": brute,
+            "generator_args": generator_args,
+        }
+
+    accepted = _execute_candidate(
+        problem_dir,
+        configured,
+        commands,
+        "accepted",
+        input_data,
+        round_dir,
         cancel_check=cancel_check,
     )
     if accepted["status"] != "AC":
@@ -541,9 +835,13 @@ def _round_once(
             "generator_args": generator_args,
         }
 
-    brute = _run(
-        commands["brute"], input_data, configured["time_limit"], problem_dir,
-        configured["memory_limit"], configured["output_limit"], configured["process_limit"],
+    brute = _execute_candidate(
+        problem_dir,
+        configured,
+        commands,
+        "brute",
+        input_data,
+        round_dir,
         cancel_check=cancel_check,
     )
     if brute["status"] != "AC":
@@ -655,14 +953,22 @@ def _artifact_payloads(outcome):
         if output_name is not None:
             payloads[output_name] = result.get("stdout", b"")
         payloads[stderr_name] = result.get("stderr", b"")
+        transcript_view = result.get("transcript_view")
+        if role in {"accepted", "brute"} and isinstance(transcript_view, dict):
+            payloads[f"{role}.transcript.json"] = (
+                json.dumps(transcript_view, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+            )
     comparison = outcome.get("comparison") or {}
     if comparison:
         payloads["checker.stderr"] = comparison.get("stderr", b"")
 
     failure_role = str(outcome.get("reason", "")).split("_", 1)[0]
     preferred = [
+        f"{failure_role}.transcript.json",
         f"{failure_role}.stderr",
         f"{failure_role}.out",
+        "accepted.transcript.json",
+        "brute.transcript.json",
         "accepted.out",
         "brute.out",
         "checker.stderr",
@@ -754,7 +1060,7 @@ def _save_counterexample(root, problem_dir, problem_id, configured, master_seed,
         )
         runs = {}
         for name in ("generator", "validator", "accepted", "brute", "comparison"):
-            public = _public_run(outcome.get(name))
+            public = _public_run(outcome.get(name), include_transcript_view=False)
             if public:
                 public.pop("message", None)
                 runs[name] = public
@@ -777,6 +1083,12 @@ def _save_counterexample(root, problem_dir, problem_id, configured, master_seed,
             "accepted": configured["accepted_rel"],
             "brute": configured["brute_rel"],
             "checker": configured["checker_rel"],
+            "interactor": configured.get("interactor_rel"),
+            "output_validator": configured.get("output_validator_rel"),
+            "max_passes": configured.get("max_passes"),
+            "multi_pass_interactive": configured.get("multi_pass_interactive") if configured["judge_type"] == "multi-pass" else None,
+            "idle_limit": configured.get("idle_limit"),
+            "transcript_limit": configured.get("transcript_limit") if configured["judge_type"] in {"interactive", "multi-pass"} else None,
             "judge_type": configured["judge_type"],
             "input_complete": input_complete,
             "replayable": input_complete,
@@ -889,7 +1201,7 @@ def _resolve_replay(root, problem_dir, replay, problem_id=None):
     return artifact, input_path, metadata
 
 
-def _public_run(result):
+def _public_run(result, *, include_transcript_view=True):
     if not result:
         return None
     public = {
@@ -908,23 +1220,35 @@ def _public_run(result):
         "memory_enforced",
         "process_limit_enforced",
         "execution_status",
+        "failure_kind",
+        "actor",
+        "timeout_kind",
+        "passes_executed",
+        "transcript_bytes",
+        "transcript_limit",
+        "transcript_truncated",
         "output_bytes",
         "retained_output_bytes",
         "stdout_retained_bytes",
         "stderr_retained_bytes",
         "output_truncated",
     ):
-        if key in result:
+        if key in result and result.get(key) is not None:
             public[key] = result.get(key)
+    if include_transcript_view and isinstance(result.get("transcript_view"), dict):
+        public["transcript_view"] = result["transcript_view"]
     return public
 
 
 def _is_killer_outcome(outcome):
     if outcome.get("kind") != "counterexample":
         return False
-    if (outcome.get("brute") or {}).get("reason") == "start_error":
+    brute = outcome.get("brute") or {}
+    if brute.get("reason") == "start_error":
         # The target never executed (CreateProcess/exec failure); that is an
         # infrastructure problem, not a separation.
+        return False
+    if brute and _is_session_infrastructure(brute):
         return False
     return (
         outcome.get("reason") == "output_mismatch"
@@ -1042,6 +1366,8 @@ def _fixate_input_snapshot(problem_dir, config, configured):
             configured.get("brute"),
             configured.get("validator"),
             configured.get("checker"),
+            configured.get("interactor"),
+            configured.get("output_validator"),
         )
         if path is not None
     }
@@ -1092,15 +1418,12 @@ def _fixate_reproduce_input(problem_dir, configured, generator_args, expected_in
 
 
 def _fixate_revalidate_killer(problem_dir, configured, input_bytes):
-    """Re-run live Validator, accepted, target and Checker before publication."""
+    """Re-run live Validator, accepted, target and Judge before publication."""
     with tempfile.TemporaryDirectory(prefix="probhub-fixate-recheck-") as temp:
         commands = {}
-        for role in ("validator", "accepted", "brute"):
-            commands[role], _ = _prepare_program(configured[role], temp, role)
-        if configured.get("checker") is not None:
-            commands["checker"], _ = _prepare_program(
-                configured["checker"], temp, "checker"
-            )
+        for role in ("validator", "accepted", "brute", "checker", "interactor", "output_validator"):
+            if configured.get(role) is not None:
+                commands[role], _ = _prepare_program(configured[role], temp, role)
         round_dir = Path(temp) / "round"
         round_dir.mkdir()
         outcome = _round_once(
@@ -1137,8 +1460,34 @@ def _fixate_answer_bytes(problem_dir, config, configured, input_bytes):
     limits = config.get("limits") or {}
     raw_time = limits.get("time")
     time_limit = raw_time if _is_int(raw_time) and raw_time > 0 else 1
+    judge_type = configured.get("judge_type", "standard")
     with tempfile.TemporaryDirectory(prefix="probhub-fixate-ans-") as temp:
         command, _ = _prepare_program(source, temp, "accepted")
+        if judge_type in {"interactive", "multi-pass"}:
+            commands = {"accepted": command}
+            judge_role = "interactor" if judge_type == "interactive" else "output_validator"
+            commands[judge_role], _ = _prepare_program(
+                configured[judge_role], temp, judge_role
+            )
+            round_dir = Path(temp) / "answer-session"
+            round_dir.mkdir()
+            rerun = _execute_candidate(
+                problem_dir,
+                configured,
+                commands,
+                "accepted",
+                input_bytes,
+                round_dir,
+                time_limit_override=min(600.0, max(30.0, 10.0 * float(time_limit))),
+                memory_limit_override=max(2048, 2 * configured["memory_limit"]),
+            )
+            if _is_session_infrastructure(rerun) or rerun["status"] != "AC":
+                raise ProbHubError(
+                    "first accepted solution failed on the reproduced killer input while verifying "
+                    f"the fixated {judge_type} testcase: {rerun['status']}",
+                    code="fixate_answer_failed",
+                )
+            return b""
         rerun = _run(
             command,
             input_bytes,
@@ -1548,20 +1897,15 @@ def _stress_problem(
     with tempfile.TemporaryDirectory(prefix="probhub-stress-build-") as build_temp:
         commands = {}
         compile_events = []
-        roles = ("validator", "accepted", "brute") if replay is not None else (
+        base_roles = ("validator", "accepted", "brute") if replay is not None else (
             "generator", "validator", "accepted", "brute"
         )
-        for role in roles:
+        for role in (*base_roles, "checker", "interactor", "output_validator"):
+            if configured.get(role) is None:
+                continue
             check_cancellation(cancel_check)
             commands[role], event = _prepare_program(configured[role], build_temp, role)
             event["source"] = configured[f"{role}_rel"]
-            compile_events.append(event)
-        if configured["checker"]:
-            check_cancellation(cancel_check)
-            commands["checker"], event = _prepare_program(
-                configured["checker"], build_temp, "checker"
-            )
-            event["source"] = configured["checker_rel"]
             compile_events.append(event)
 
         if replay is not None:

@@ -162,7 +162,7 @@ int main() {
 
 _BRUTE_INTERACTIVE = """#include <iostream>
 
-// 朴素实现槽位；登记与击杀要求同批处理模式。注意交互题当前不支持 stress。
+// 朴素实现槽位；登记与击杀要求同批处理模式。交互题也支持单解自检或双解/对拍 stress。
 int main() {
     long long a, b;
     std::cin >> a >> b;

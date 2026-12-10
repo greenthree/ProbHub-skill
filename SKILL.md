@@ -94,8 +94,8 @@ probhub verify-package L01.zip --require-pdf --problem L01
 
 | 模式 | 适用条件 | 必做证据 | 不足时 |
 |---|---|---|---|
-| 快速 | 简单、确定性、证明闭合、标准 Judge、资源余量充足且无分歧 | 固定 seed stress 100/100；主 Agent 完整检查证明和边界 | 出现反例、耗时异常或风险信号就升级 |
-| 普通（默认） | 一般新题和常规修改 | 固定 seed stress；一个只看公开题面的盲审独立解题者；主 Agent 编译并交叉运行其代码 | 独立证据缺失或出现分歧就升级 |
+| 快速 | 简单、确定性、证明闭合、标准 Judge、资源余量充足且无分歧 | 固定 seed stress 100/100（交互/通信题可用单解自检或双解 stress）；主 Agent 完整检查证明和边界 | 出现反例、耗时异常或风险信号就升级 |
+| 普通（默认） | 一般新题和常规修改（含交互/通信题） | 固定 seed stress（含交互/通信题单解自检或 `--against` 猎杀）；一个只看公开题面的盲审独立解题者；主 Agent 编译并交叉运行其代码 | 独立证据缺失或出现分歧就升级 |
 | 完整 | 难题、随机/启发式、浮点、复杂 Checker/Interactor、紧张资源、未解决分歧 | 普通模式 + 独立证明/参考实现 + 对抗错解/Judge 审查；适用的 standard+C++ 题再评估 mutation | 未完成角色或 mutation 要明确记录 `verification_complete: false` |
 
 快速模式仍必须有可用 stress 链路，不能通过删除配置或降低 Core 门禁来“快速”。完整模式的 mutation 只说明当前测试对已知变异的区分能力，`survived`、编译失败或基础设施失败不能计为击杀或未知错解证明。独立性来自隔离上下文和不同算法/关键实现，不来自模型标签；主 Agent 统一审查和落盘。
@@ -109,7 +109,7 @@ probhub verify-package L01.zip --require-pdf --problem L01
 - Validator 负责输入格式和全部约束；Checker/Interactor 只负责输出或协议判定。官方 Judge/Validator/Checker/Interactor 的 `FAIL`、进程控制失败、清理失败、OLE/TLE/MLE 不得当作错解被击杀。
 - 多组数据的 `T_max` 由题意、单组固定成本、accepted/Validator/Checker/Interactor 复杂度、测试职责、累计规模、I/O 和目标平台校准共同推导；`5..100000` 只是常见候选区间，越界时记录理由和风险，不机械拒绝。需要累计限制时，题面与 Validator 必须使用同一上限；Validator 必须使用足够宽的累加类型，在多测循环前初始化、对每组目标量恰好累计一次，并在读完后用 `ensuref` 或等价逻辑拒绝超过题面同值的输入。只有这些执行门槛和联合边界校准通过，才可 seal。
 - `data.groups` 和 `solutions.*[].expected` 只描述已知错解/参考解的执行域与宿命；目标错解应有定向数据，不能把期望矩阵解释为开放世界正确性证明。
-- Secret 数据优先使用 `data.recipes`，生成器 stdout 只写一个测试点并由 `{seed}`/`{round}` 控制；交互题答案由协议定义，当前不走普通 `gen`/stress。
+- Secret 数据优先使用 `data.recipes`，生成器 stdout 只写一个测试点并由 `{seed}`/`{round}` 控制；交互与通信题答案由协议定义，当前不走普通 `gen`，但支持单解自检或双解/`--against` `stress` 与 `--fixate`（固化空 `.ans`）。
 
 ## 7. 失败处理与交付判据
 

@@ -7,6 +7,7 @@ import {
   PanelLeft,
   Search,
   Sun,
+  Terminal,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 
@@ -36,6 +37,9 @@ export function TopBar() {
     selectProblemById,
     setActiveView,
     setProblemTab,
+    taskDrawerOpen,
+    setTaskDrawerOpen,
+    actionTasks,
   } = useWorkspaceStore();
 
   const handleToggleSidebar = () => {
@@ -170,6 +174,30 @@ export function TopBar() {
 
       {/* Right Action Group */}
       <div className="flex items-center gap-1.5 shrink-0">
+        {(() => {
+          const runningActions = actionTasks.filter(
+            (item) => item.status === 'queued' || item.status === 'running' || item.status === 'cancelling'
+          ).length;
+          return (
+            <button
+              type="button"
+              onClick={() => setTaskDrawerOpen(!taskDrawerOpen)}
+              title="打开/关闭后台任务队列"
+              className="btn-secondary px-2.5 py-1.5 rounded-md text-[12px] font-medium flex items-center gap-1.5"
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${runningActions > 0 ? 'animate-pulse' : ''}`}
+                style={{
+                  background: runningActions > 0 ? 'var(--accent)' : 'var(--text-muted)',
+                }}
+              />
+              <Terminal className="w-3.5 h-3.5 text-[var(--accent)]" />
+              <span className="hidden sm:inline font-mono text-[11.5px] tabular-nums">
+                {runningActions > 0 ? `运行中 ${runningActions}` : `任务 (${actionTasks.length})`}
+              </span>
+            </button>
+          );
+        })()}
         <button
           type="button"
           onClick={() => setCmdOpen(true)}

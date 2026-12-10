@@ -1,7 +1,8 @@
-import { Copy, X } from 'lucide-react';
+import { Copy, Play, X } from 'lucide-react';
 import { useEffect } from 'react';
 import { CommandPalette } from './components/CommandPalette';
 import { Sidebar } from './components/Sidebar';
+import { TaskDrawer } from './components/TaskDrawer';
 import { Toast } from './components/Toast';
 import { TopBar } from './components/TopBar';
 import { ContestHealthView } from './features/contest-health/ContestHealthView';
@@ -20,6 +21,8 @@ export function App() {
     showToast,
     distributeRemediation,
     clearDistributeRemediation,
+    problems,
+    runWorkspaceAction,
   } = useWorkspaceStore();
 
   useEffect(() => {
@@ -73,6 +76,25 @@ export function App() {
             )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            {(() => { const candidateId = Array.isArray(distributeRemediation.command) ? distributeRemediation.command[2] : ''; const validTarget = Boolean(candidateId && problems.some((p) => p._id === candidateId)); return Boolean(distributeRemediation.action_code && validTarget); })() && (
+              <button
+                type="button"
+                onClick={() => {
+                  const targetProb = distributeRemediation.command?.[2] || null;
+                  void runWorkspaceAction({
+                    action: 'remediation',
+                    label: `${targetProb || '题目'} · 一键修复`,
+                    problemId: targetProb,
+                    params: { action_code: distributeRemediation.action_code },
+                    saveBeforeRun: true,
+                  });
+                }}
+                className="btn-primary px-2.5 py-1 rounded text-[11px] font-semibold flex items-center gap-1"
+              >
+                <Play className="w-3 h-3" />
+                <span>一键执行</span>
+              </button>
+            )}
             {remediationCmd && (
               <button
                 type="button"
@@ -124,6 +146,7 @@ export function App() {
             </>
           )}
         </main>
+        <TaskDrawer />
       </div>
 
       <CommandPalette />
