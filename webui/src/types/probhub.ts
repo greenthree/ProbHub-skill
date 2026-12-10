@@ -223,6 +223,50 @@ export interface SandboxCaseResult {
   memory?: number | null;
   message?: string;
   groups?: string[];
+  timeout_kind?: string | null;
+  transcript_truncated?: boolean;
+  passes_executed?: number | null;
+}
+
+export interface TranscriptEntry {
+  direction: 'interactor_to_solution' | 'solution_to_interactor' | string;
+  data: string;
+  pass?: number;
+}
+
+export interface TranscriptRound {
+  index: number;
+  label: string;
+  duration_ms?: number;
+  bytes_in?: number;
+  bytes_out?: number;
+  status: string;
+  entries: TranscriptEntry[];
+}
+
+export interface TranscriptView {
+  mode: string;
+  status: string;
+  timeout_kind?: 'idle' | 'total' | string | null;
+  transcript_bytes: number;
+  transcript_limit: number;
+  transcript_truncated: boolean;
+  rounds: TranscriptRound[];
+}
+
+export interface SandboxTranscriptItem {
+  kind?: string;
+  program?: string;
+  case?: string;
+  judge_type?: string;
+  status?: string;
+  timeout_kind?: string | null;
+  transcript_bytes?: number;
+  transcript_limit?: number;
+  transcript_view?: TranscriptView | null;
+  entries?: TranscriptEntry[];
+  truncated?: boolean;
+  cached?: boolean;
 }
 
 export interface SandboxExpectation {
@@ -247,6 +291,7 @@ export interface SandboxResult {
   }>;
   cases?: SandboxCaseResult[];
   expectations?: Record<string, SandboxExpectation>;
+  transcripts?: SandboxTranscriptItem[];
   submission?: {
     verdict?: string;
     workspace_cleaned?: boolean;
@@ -278,6 +323,31 @@ export interface WorkspacePackageItem {
   name: string;
   size_bytes: number;
   mtime: number;
+}
+
+export interface StressCounterexampleSummary {
+  artifact: string;
+  path: string;
+  created_at: string;
+  mtime: number;
+  kind: string;
+  reason: string;
+  message: string;
+  judge_type: string;
+  seed?: number | null;
+  round?: number | null;
+  replayable: boolean;
+  brute?: string | null;
+  has_accepted_transcript: boolean;
+  has_brute_transcript: boolean;
+}
+
+export interface StressCounterexampleDetail {
+  artifact: string;
+  path: string;
+  metadata: Record<string, unknown>;
+  accepted_transcript: TranscriptView | null;
+  brute_transcript: TranscriptView | null;
 }
 
 export interface ActionTaskItem {

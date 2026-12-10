@@ -1534,12 +1534,20 @@ def _main_unlocked():
                             program=prog_name,
                             case=testcase["case"],
                         )
-                if uses_interactive_pipes and judge_details.get("transcript"):
+                if judge_type in {"interactive", "multi-pass"} and (
+                    judge_details.get("transcript") or judge_details.get("transcript_view")
+                ):
                     reporter.event(
                         "transcript",
                         kind=kind,
                         program=prog_name,
                         case=testcase["case"],
+                        judge_type=judge_type,
+                        status=status,
+                        timeout_kind=judge_details.get("timeout_kind"),
+                        transcript_bytes=judge_details.get("transcript_bytes"),
+                        transcript_limit=judge_details.get("transcript_limit", transcript_limit),
+                        transcript_view=judge_details.get("transcript_view"),
                         entries=judge_details.get("transcript", []),
                         truncated=judge_details.get("transcript_truncated", False),
                         cached=cached,

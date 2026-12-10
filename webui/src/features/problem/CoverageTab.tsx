@@ -1,7 +1,13 @@
-import { Database, FlaskConical, GitBranch, Play, RefreshCw, X, Zap } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { Database, FlaskConical, GitBranch, Play, RefreshCw, RotateCcw, Save, Square, X, Zap } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { fetchStressArtifactDetail, fetchStressArtifacts } from '../../api/client';
+import { TranscriptViewer } from '../../components/TranscriptViewer';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
-import type { CoverageRecipe } from '../../types/probhub';
+import type {
+  CoverageRecipe,
+  StressCounterexampleDetail,
+  StressCounterexampleSummary,
+} from '../../types/probhub';
 import { badgeStyleForStatus, formatBytes, formatRatio, statusLabel } from '../../utils/format';
 
 const MUTATION_OPERATOR_LIST: Array<{ id: string; label: string }> = [
@@ -38,6 +44,7 @@ export function CoverageTab() {
     refreshSandboxInfo,
     actionTasks,
     runWorkspaceAction,
+    cancelWorkspaceAction,
     showToast,
   } = useWorkspaceStore();
 
@@ -58,7 +65,60 @@ export function CoverageTab() {
   const [mutNoCache, setMutNoCache] = useState(false);
   const [mutOperators, setMutOperators] = useState<string[]>([]);
 
+  const [stressArtifacts, setStressArtifacts] = useState<StressCounterexampleSummary[]>([]);
+  const [activeArtifactDetail, setActiveArtifactDetail] = useState<StressCounterexampleDetail | null>(null);
+  const [artifactLoading, setArtifactLoading] = useState(false);
+  const [transcriptRole, setTranscriptRole] = useState<'accepted' | 'brute'>('accepted');
+
   const activeProblemId = selectedIdx !== null ? problems[selectedIdx]?._id || '' : '';
+
+  const loadStressArtifactsList = useCallback(async () => {
+    if (!currentSubtitle || !activeProblemId) {
+      setStressArtifacts([]);
+      setActiveArtifactDetail(null);
+      return;
+    }
+    const subAtCall = currentSubtitle;
+    const pidAtCall = activeProblemId;
+    setArtifactLoading(true);
+    try {
+      const { artifacts, latest } = await fetchStressArtifacts(subAtCall, pidAtCall);
+      const st = useWorkspaceStore.getState();
+      const latestPid = st.selectedIdx !== null ? st.problems[st.selectedIdx]?._id || '' : '';
+      if (st.currentSubtitle !== subAtCall || latestPid !== pidAtCall) return;
+      setStressArtifacts(artifacts);
+      setActiveArtifactDetail(latest);
+      if (latest?.brute_transcript && latest.brute_transcript.status !== 'AC') {
+        setTranscriptRole('brute');
+      } else {
+        setTranscriptRole('accepted');
+      }
+    } finally {
+      setArtifactLoading(false);
+    }
+  }, [currentSubtitle, activeProblemId]);
+
+  const handleSelectArtifact = async (artifactName: string) => {
+    if (!currentSubtitle || !activeProblemId) return;
+    const subAtCall = currentSubtitle;
+    const pidAtCall = activeProblemId;
+    setArtifactLoading(true);
+    try {
+      const detail = await fetchStressArtifactDetail(subAtCall, pidAtCall, artifactName);
+      const st = useWorkspaceStore.getState();
+      const latestPid = st.selectedIdx !== null ? st.problems[st.selectedIdx]?._id || '' : '';
+      if (st.currentSubtitle !== subAtCall || latestPid !== pidAtCall) return;
+      setActiveArtifactDetail(detail);
+      if (detail?.brute_transcript && detail.brute_transcript.status !== 'AC') {
+        setTranscriptRole('brute');
+      } else {
+        setTranscriptRole('accepted');
+      }
+    } finally {
+      setArtifactLoading(false);
+    }
+  };
+
   useEffect(() => {
     setGenCaseFilter('');
     setGenConfirmOpen(false);
@@ -66,10 +126,14 @@ export function CoverageTab() {
     setFixateCase('secret_hack_01');
     setFixateGroup('hack');
     setMutOperators([]);
+    setStressArtifacts([]);
+    setActiveArtifactDetail(null);
+    setTranscriptRole('accepted');
     if (selectedIdx !== null) {
       void refreshSandboxInfo();
     }
-  }, [currentSubtitle, activeProblemId, selectedIdx, refreshSandboxInfo]);
+    void loadStressArtifactsList();
+  }, [currentSubtitle, activeProblemId, selectedIdx, refreshSandboxInfo, loadStressArtifactsList]);
 
   const prob = selectedIdx !== null ? problems[selectedIdx] : undefined;
   const problemId = prob?._id || '';
@@ -110,6 +174,23 @@ export function CoverageTab() {
       ),
     [actionTasks, problemId]
   );
+
+  const runningStressTask = useMemo(
+    () =>
+      actionTasks.find(
+        (t) =>
+          t.action === 'stress' &&
+          t.problemId === problemId &&
+          (t.status === 'queued' || t.status === 'running' || t.status === 'cancelling')
+      ),
+    [actionTasks, problemId]
+  );
+
+  useEffect(() => {
+    if (latestStressTask?.jobId) {
+      void loadStressArtifactsList();
+    }
+  }, [latestStressTask?.jobId, latestStressTask?.status, loadStressArtifactsList]);
 
   const latestMutTask = useMemo(
     () =>
@@ -511,6 +592,197 @@ export function CoverageTab() {
           )}
         </section>
       </div>
+
+      {/* Stress Counterexamples & Unified Transcript Viewer */}
+      {stressArtifacts.length > 0 && (
+        <section className="surface border rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[13px] font-semibold">Stress 反例与 Transcript 排障</span>
+              <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-muted)] tabular-nums">
+                {stressArtifacts.length} 条记录
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={activeArtifactDetail?.artifact || stressArtifacts[0]?.artifact || ''}
+                onChange={(e) => void handleSelectArtifact(e.target.value)}
+                className="input-field rounded px-2 py-1 font-mono text-[11px]"
+              >
+                {stressArtifacts.map((art) => (
+                  <option key={art.artifact} value={art.artifact}>
+                    {art.artifact} · {art.reason || art.kind}
+                    {art.seed != null ? ` (seed=${art.seed})` : ''}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => void loadStressArtifactsList()}
+                disabled={artifactLoading}
+                className="btn-secondary px-2 py-1 rounded text-[11px] flex items-center gap-1"
+              >
+                <RefreshCw className={`w-3 h-3 ${artifactLoading ? 'animate-spin' : ''}`} />
+                <span>刷新反例</span>
+              </button>
+            </div>
+          </div>
+
+          {activeArtifactDetail && (() => {
+            const meta = activeArtifactDetail.metadata || {};
+            const metaBrute = typeof meta.brute === 'string' ? meta.brute : '';
+            const metaReason = typeof meta.reason === 'string' ? meta.reason : '';
+            const metaMessage = typeof meta.message === 'string' ? meta.message : '';
+            const replayable = meta.replayable !== false;
+            const acceptedTx = activeArtifactDetail.accepted_transcript;
+            const bruteTx = activeArtifactDetail.brute_transcript;
+            const activeTx =
+              transcriptRole === 'brute' && bruteTx
+                ? bruteTx
+                : acceptedTx || bruteTx || null;
+            const fixateTarget = (metaBrute || stressAgainst || wrongCandidates[0] || '').trim();
+            const activeSeed =
+              typeof meta.seed === 'number'
+                ? meta.seed
+                : stressSeed.trim() !== '' && Number.isFinite(Number(stressSeed))
+                  ? Number(stressSeed)
+                  : 12345;
+
+            const actionControls = (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {runningStressTask ? (
+                  <button
+                    type="button"
+                    disabled={runningStressTask.status === 'cancelling'}
+                    onClick={() => void cancelWorkspaceAction(runningStressTask.jobId)}
+                    className="btn-danger-outline px-2.5 py-1 rounded text-[11px] font-medium flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <Square className="w-3 h-3" />
+                    <span>{runningStressTask.status === 'cancelling' ? '取消中...' : '取消任务'}</span>
+                  </button>
+                ) : (
+                  <>
+                    {replayable && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void runWorkspaceAction({
+                            action: 'stress',
+                            label: `${problemId} · 重放反例`,
+                            problemId,
+                            params: {
+                              replay: activeArtifactDetail.path,
+                              against: metaBrute || undefined,
+                            },
+                            saveBeforeRun: true,
+                          })
+                        }
+                        className="btn-secondary px-2.5 py-1 rounded text-[11px] font-medium flex items-center gap-1"
+                      >
+                        <RotateCcw className="w-3 h-3 text-[var(--accent)]" />
+                        <span>Replay 重放</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!fixateCase.trim()}
+                      onClick={() => {
+                        if (!fixateTarget) {
+                          showToast('固化为 secret 数据需先指定目标错解 (--against)', 'warning');
+                          return;
+                        }
+                        void runWorkspaceAction({
+                          action: 'stress',
+                          label: `${problemId} · 固化反例 ${fixateCase.trim()}`,
+                          problemId,
+                          params: {
+                            rounds: 1,
+                            seed: activeSeed,
+                            against: fixateTarget,
+                            fixate: fixateCase.trim(),
+                            group: fixateGroup.trim() || undefined,
+                          },
+                          saveBeforeRun: true,
+                        });
+                      }}
+                      className="btn-primary px-2.5 py-1 rounded text-[11px] font-semibold flex items-center gap-1 disabled:opacity-45"
+                    >
+                      <Save className="w-3 h-3" />
+                      <span>Fixate 固化为 secret 数据</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            );
+
+            return (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                  <div className="flex flex-wrap items-center gap-2 font-mono">
+                    {metaReason && (
+                      <span
+                        className="px-2 py-0.5 rounded font-semibold"
+                        style={badgeStyleForStatus(meta.kind === 'infrastructure' ? 'FAIL' : 'WA')}
+                      >
+                        {metaReason}
+                      </span>
+                    )}
+                    <span className="text-[var(--text-muted)]">{activeArtifactDetail.path}</span>
+                    {metaMessage && (
+                      <span className="text-[var(--text-secondary)] truncate max-w-md">
+                        · {metaMessage}
+                      </span>
+                    )}
+                  </div>
+                  {!activeTx && actionControls}
+                </div>
+
+                {(acceptedTx || bruteTx) && (
+                  <div className="space-y-2">
+                    {acceptedTx && bruteTx && (
+                      <div className="inline-flex rounded-md p-0.5 bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] font-mono">
+                        <button
+                          type="button"
+                          onClick={() => setTranscriptRole('accepted')}
+                          className="px-2.5 py-0.5 rounded"
+                          style={
+                            transcriptRole === 'accepted'
+                              ? { background: 'var(--bg-surface)', color: 'var(--accent)', fontWeight: 600 }
+                              : { color: 'var(--text-muted)' }
+                          }
+                        >
+                          Accepted ({acceptedTx.status})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTranscriptRole('brute')}
+                          className="px-2.5 py-0.5 rounded"
+                          style={
+                            transcriptRole === 'brute'
+                              ? { background: 'var(--bg-surface)', color: 'var(--accent)', fontWeight: 600 }
+                              : { color: 'var(--text-muted)' }
+                          }
+                        >
+                          Brute / Against ({bruteTx.status})
+                        </button>
+                      </div>
+                    )}
+                    {activeTx && (
+                      <TranscriptViewer
+                        transcript={activeTx}
+                        title={`${activeArtifactDetail.artifact} · ${
+                          transcriptRole === 'brute' && bruteTx ? 'Brute / Target' : 'Accepted'
+                        }`}
+                        headerActions={actionControls}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </section>
+      )}
 
       {/* Existing Read-Only Coverage Section */}
       <div className="flex items-center justify-between gap-2 pt-1">

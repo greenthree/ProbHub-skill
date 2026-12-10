@@ -519,6 +519,87 @@ class WebUiActionHttpTests(unittest.TestCase):
             self.assertTrue(payload["success"])
             self.assertEqual([p["path"] for p in payload["packages"]], ["dist/P01.zip"])
 
+    def test_stress_artifact_routes_list_load_and_reject_traversal(self):
+        import json
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".probhub").mkdir()
+            (root / ".probhub" / "workspace.yaml").write_text(
+                "schema_version: 1\ncontest:\n  title: Demo\n  subtitle: Demo\ntypst:\n  directory: typst-statement/Demo\nproblems:\n  - id: P01\n    directory: P01\n",
+                encoding="utf-8",
+            )
+            (root / "typst-statement" / "Demo").mkdir(parents=True)
+            (root / "typst-statement" / "Demo" / "main.typ").write_text("// test\n", encoding="utf-8")
+            artifact_dir = root / "P01" / ".probhub" / "stress" / "20261208-120000-r2-s99"
+            artifact_dir.mkdir(parents=True)
+            (artifact_dir / "metadata.json").write_text(
+                json.dumps({
+                    "schema_version": 2,
+                    "problem_id": "P01",
+                    "created_at": "2026-12-08T12:00:00+00:00",
+                    "kind": "counterexample",
+                    "reason": "accepted_tle",
+                    "message": "interactive idle timeout exceeded",
+                    "judge_type": "interactive",
+                    "seed": 99,
+                    "round": 2,
+                    "replayable": True,
+                }),
+                encoding="utf-8",
+            )
+            (artifact_dir / "accepted.transcript.json").write_text(
+                json.dumps({
+                    "mode": "interactive",
+                    "status": "TLE",
+                    "timeout_kind": "idle",
+                    "transcript_bytes": 12,
+                    "transcript_limit": 4096,
+                    "transcript_truncated": False,
+                    "rounds": [
+                        {
+                            "index": 1,
+                            "label": "Interactive Session",
+                            "duration_ms": 401,
+                            "bytes_in": 4,
+                            "bytes_out": 0,
+                            "status": "TLE",
+                            "entries": [{"direction": "interactor_to_solution", "data": "42\n"}],
+                        }
+                    ],
+                }),
+                encoding="utf-8",
+            )
+
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(root)
+                resp_list = self.client.get("/api/actions/stress-artifacts?subtitle=Demo&problem_id=P01")
+                resp_detail = self.client.get(
+                    "/api/actions/stress-artifact?subtitle=Demo&problem_id=P01&artifact=20261208-120000-r2-s99"
+                )
+                resp_bad = self.client.get(
+                    "/api/actions/stress-artifact?subtitle=Demo&problem_id=P01&artifact=../escape"
+                )
+            finally:
+                os.chdir(prev_cwd)
+
+            self.assertEqual(resp_list.status_code, 200)
+            list_payload = resp_list.get_json()
+            self.assertTrue(list_payload["success"])
+            self.assertEqual(len(list_payload["artifacts"]), 1)
+            self.assertTrue(list_payload["artifacts"][0]["has_accepted_transcript"])
+            self.assertEqual(list_payload["latest"]["accepted_transcript"]["timeout_kind"], "idle")
+
+            self.assertEqual(resp_detail.status_code, 200)
+            detail_payload = resp_detail.get_json()
+            self.assertEqual(detail_payload["artifact"], "20261208-120000-r2-s99")
+            self.assertEqual(detail_payload["accepted_transcript"]["mode"], "interactive")
+
+            self.assertEqual(resp_bad.status_code, 400)
+            self.assertEqual(resp_bad.get_json()["code"], "invalid_artifact_path")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 import { Play, Square, UploadCloud } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { TranscriptViewer, normalizeToTranscriptView } from '../../components/TranscriptViewer';
 import { problemJobKey, useWorkspaceStore } from '../../store/useWorkspaceStore';
 import type { SandboxCaseResult } from '../../types/probhub';
 import { badgeStyleForStatus } from '../../utils/format';
@@ -28,6 +29,7 @@ export function SandboxTab() {
 
   const [matrixFilter, setMatrixFilter] = useState<'all' | 'non-ac'>('all');
   const [selectedCell, setSelectedCell] = useState<SandboxCaseResult | null>(null);
+  const [selectedSubCase, setSelectedSubCase] = useState<string | null>(null);
   const [sandboxLogOpen, setSandboxLogOpen] = useState(false);
 
   const [subMode, setSubMode] = useState<'paste' | 'upload'>('paste');
@@ -45,6 +47,7 @@ export function SandboxTab() {
 
   useEffect(() => {
     setSelectedCell(null);
+    setSelectedSubCase(null);
     setPasteCode('');
     setUploadFile(null);
     if (fileInputRef.current) {
@@ -186,6 +189,49 @@ export function SandboxTab() {
   const submissionCases = useMemo(() => {
     return (submissionResult?.cases || []).filter((c) => c.kind === 'std');
   }, [submissionResult]);
+
+  const sandboxTranscriptMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof normalizeToTranscriptView>>();
+    for (const item of sandboxResult?.transcripts || []) {
+      const view = normalizeToTranscriptView(item);
+      if (view && item.program && item.case) {
+        map.set(`${item.program}::${item.case}`, view);
+      }
+    }
+    return map;
+  }, [sandboxResult]);
+
+  const selectedCellTranscript = useMemo(() => {
+    if (!selectedCell) return null;
+    return sandboxTranscriptMap.get(`${selectedCell.program}::${selectedCell.case}`) ?? null;
+  }, [selectedCell, sandboxTranscriptMap]);
+
+  const submissionTranscriptMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof normalizeToTranscriptView>>();
+    for (const item of submissionResult?.transcripts || []) {
+      const view = normalizeToTranscriptView(item);
+      if (view && item.case) {
+        map.set(item.case, view);
+      }
+    }
+    return map;
+  }, [submissionResult]);
+
+  const activeSubTranscriptCase = useMemo(() => {
+    if (selectedSubCase && submissionTranscriptMap.has(selectedSubCase)) {
+      return selectedSubCase;
+    }
+    const firstNonAc = submissionCases.find(
+      (c) => c.status !== 'AC' && submissionTranscriptMap.has(c.case)
+    );
+    if (firstNonAc) return firstNonAc.case;
+    const firstWithTx = submissionCases.find((c) => submissionTranscriptMap.has(c.case));
+    return firstWithTx ? firstWithTx.case : null;
+  }, [selectedSubCase, submissionCases, submissionTranscriptMap]);
+
+  const activeSubTranscript = activeSubTranscriptCase
+    ? submissionTranscriptMap.get(activeSubTranscriptCase) ?? null
+    : null;
 
   const handleSubmissionRun = () => {
     if (subMode === 'paste') {
@@ -410,19 +456,32 @@ export function SandboxTab() {
                           const isSelected =
                             selectedCell?.case === cell.case &&
                             selectedCell?.program === cell.program;
+                          const hasTranscript = sandboxTranscriptMap.has(
+                            `${cell.program}::${cell.case}`
+                          );
                           return (
                             <td key={prog} className="px-3 py-2">
                               <button
                                 type="button"
                                 onClick={() => setSelectedCell(cell)}
-                                className="px-2 py-0.5 rounded font-mono text-[11px] tabular-nums transition-transform hover:scale-105"
+                                className="px-2 py-0.5 rounded font-mono text-[11px] tabular-nums transition-transform hover:scale-105 inline-flex items-center gap-1"
                                 style={{
                                   ...badgeStyleForStatus(cell.status),
                                   outline: isSelected ? '2px solid var(--accent)' : undefined,
                                   outlineOffset: isSelected ? '1px' : undefined,
                                 }}
                               >
-                                {cell.status} {Number(cell.time ?? 0).toFixed(3)}s
+                                <span>
+                                  {cell.status} {Number(cell.time ?? 0).toFixed(3)}s
+                                </span>
+                                {hasTranscript && (
+                                  <span
+                                    title="含交互/通信 Transcript"
+                                    className="px-1 rounded text-[9px] bg-black/20"
+                                  >
+                                    TX
+                                  </span>
+                                )}
                               </button>
                             </td>
                           );
@@ -434,27 +493,39 @@ export function SandboxTab() {
               </div>
 
               {selectedCell && (
-                <div className="px-4 py-3 border-t border-[var(--border-subtle)] elevated flex flex-wrap items-center justify-between gap-3 text-[12px]">
-                  <div className="flex flex-wrap items-center gap-2.5 font-mono">
-                    <span
-                      className="px-2 py-0.5 rounded font-semibold"
-                      style={badgeStyleForStatus(selectedCell.status)}
-                    >
-                      {selectedCell.status}
-                    </span>
-                    <span>
-                      {selectedCell.program} @ {selectedCell.case}
-                    </span>
-                    <span className="text-[var(--text-muted)] tabular-nums">
-                      {Number(selectedCell.time ?? 0).toFixed(3)}s
-                      {selectedCell.memory != null
-                        ? ` · ${Number(selectedCell.memory).toFixed(1)} MiB`
-                        : ''}
-                    </span>
+                <div className="px-4 py-3 border-t border-[var(--border-subtle)] elevated space-y-3 text-[12px]">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2.5 font-mono">
+                      <span
+                        className="px-2 py-0.5 rounded font-semibold"
+                        style={badgeStyleForStatus(selectedCell.status)}
+                      >
+                        {selectedCell.status}
+                      </span>
+                      <span>
+                        {selectedCell.program} @ {selectedCell.case}
+                      </span>
+                      <span className="text-[var(--text-muted)] tabular-nums">
+                        {Number(selectedCell.time ?? 0).toFixed(3)}s
+                        {selectedCell.memory != null
+                          ? ` · ${Number(selectedCell.memory).toFixed(1)} MiB`
+                          : ''}
+                        {selectedCell.passes_executed != null
+                          ? ` · ${selectedCell.passes_executed} passes`
+                          : ''}
+                      </span>
+                    </div>
+                    <div className="text-[12px] text-[var(--text-secondary)]">
+                      消息：<code className="font-mono text-[var(--text-primary)]">{selectedCell.message || '-'}</code>
+                    </div>
                   </div>
-                  <div className="text-[12px] text-[var(--text-secondary)]">
-                    消息：<code className="font-mono text-[var(--text-primary)]">{selectedCell.message || '-'}</code>
-                  </div>
+                  {selectedCellTranscript && (
+                    <TranscriptViewer
+                      transcript={selectedCellTranscript}
+                      title={`${selectedCell.program} @ ${selectedCell.case}`}
+                      compact
+                    />
+                  )}
                 </div>
               )}
             </div>
@@ -659,31 +730,55 @@ export function SandboxTab() {
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[var(--border-subtle)]">
-                            {submissionCases.map((c) => (
-                              <tr key={c.case}>
-                                <td className="px-3 py-1.5 font-mono">{c.case}</td>
-                                <td className="px-3 py-1.5">
-                                  <span
-                                    className="px-1.5 py-0.5 rounded font-mono"
-                                    style={badgeStyleForStatus(c.status)}
-                                  >
-                                    {c.status}
-                                  </span>
-                                </td>
-                                <td className="px-3 py-1.5 font-mono tabular-nums">
-                                  {Number(c.time ?? 0).toFixed(3)}s
-                                </td>
-                                <td className="px-3 py-1.5 font-mono tabular-nums">
-                                  {c.memory == null ? '-' : `${Number(c.memory).toFixed(1)} MiB`}
-                                </td>
-                                <td className="px-3 py-1.5 text-[var(--text-muted)]">
-                                  {c.message || '-'}
-                                </td>
-                              </tr>
-                            ))}
+                            {submissionCases.map((c) => {
+                              const hasTx = submissionTranscriptMap.has(c.case);
+                              const isSelected = activeSubTranscriptCase === c.case;
+                              return (
+                                <tr
+                                  key={c.case}
+                                  onClick={() => hasTx && setSelectedSubCase(c.case)}
+                                  className={hasTx ? 'cursor-pointer hover:bg-[var(--bg-hover)]' : ''}
+                                  style={isSelected ? { background: 'var(--accent-soft)' } : undefined}
+                                >
+                                  <td className="px-3 py-1.5 font-mono">
+                                    <span>{c.case}</span>
+                                    {hasTx && (
+                                      <span className="ml-1.5 px-1 rounded text-[9px] bg-[var(--accent-soft)] text-[var(--accent)]">
+                                        TX
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-1.5">
+                                    <span
+                                      className="px-1.5 py-0.5 rounded font-mono"
+                                      style={badgeStyleForStatus(c.status)}
+                                    >
+                                      {c.status}
+                                    </span>
+                                  </td>
+                                  <td className="px-3 py-1.5 font-mono tabular-nums">
+                                    {Number(c.time ?? 0).toFixed(3)}s
+                                  </td>
+                                  <td className="px-3 py-1.5 font-mono tabular-nums">
+                                    {c.memory == null ? '-' : `${Number(c.memory).toFixed(1)} MiB`}
+                                  </td>
+                                  <td className="px-3 py-1.5 text-[var(--text-muted)]">
+                                    {c.message || '-'}
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
+                    )}
+
+                    {activeSubTranscript && activeSubTranscriptCase && (
+                      <TranscriptViewer
+                        transcript={activeSubTranscript}
+                        title={`临时提交 · ${activeSubTranscriptCase}`}
+                        compact
+                      />
                     )}
 
                     {submissionLogs && (

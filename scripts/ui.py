@@ -70,7 +70,9 @@ from probhub.webui_server import BoundedThreadedWSGIServer
 from probhub.webui_actions import (
     WebUiActionService,
     build_action_command,
+    list_stress_counterexamples,
     list_workspace_packages,
+    load_stress_counterexample,
 )
 
 app = Flask(__name__)
@@ -827,6 +829,46 @@ def list_action_packages():
         return jsonify({"success": True, "packages": list_workspace_packages(root)})
     except ProbHubError as exc:
         return jsonify(_probhub_error_payload(exc)), 409
+    except Exception as exc:
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
+@app.route('/api/actions/stress-artifacts', methods=['GET'])
+def list_action_stress_artifacts():
+    subtitle = request.args.get("subtitle")
+    problem_id = request.args.get("problem_id")
+    if not subtitle or not problem_id:
+        return jsonify({"success": True, "artifacts": [], "latest": None})
+    try:
+        root, workspace = _schema_workspace(subtitle)
+        artifacts = list_stress_counterexamples(root, workspace, problem_id)
+        latest = (
+            load_stress_counterexample(root, workspace, problem_id, artifacts[0]["artifact"])
+            if artifacts
+            else None
+        )
+        return jsonify({"success": True, "artifacts": artifacts, "latest": latest})
+    except ProbHubError as exc:
+        status = 409 if exc.code in {"migration_required", "unknown_subtitle"} else 400
+        return jsonify(_probhub_error_payload(exc)), status
+    except Exception as exc:
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
+@app.route('/api/actions/stress-artifact', methods=['GET'])
+def get_action_stress_artifact():
+    subtitle = request.args.get("subtitle")
+    problem_id = request.args.get("problem_id")
+    artifact = request.args.get("artifact")
+    if not subtitle or not problem_id or not artifact:
+        return jsonify({"success": False, "error": "subtitle, problem_id, and artifact are required", "code": "invalid_action_params"}), 400
+    try:
+        root, workspace = _schema_workspace(subtitle)
+        detail = load_stress_counterexample(root, workspace, problem_id, artifact)
+        return jsonify({"success": True, **detail})
+    except ProbHubError as exc:
+        status = 404 if exc.code == "artifact_not_found" else (409 if exc.code in {"migration_required", "unknown_subtitle"} else 400)
+        return jsonify(_probhub_error_payload(exc)), status
     except Exception as exc:
         return jsonify({"success": False, "error": str(exc)}), 500
 

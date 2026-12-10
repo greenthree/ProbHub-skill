@@ -10,9 +10,10 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { TranscriptViewer, normalizeToTranscriptView } from '../../components/TranscriptViewer';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
-import type { HealthRemediation } from '../../types/probhub';
+import type { HealthRemediation, TranscriptView } from '../../types/probhub';
 import { badgeStyleForStatus, copyToClipboard } from '../../utils/format';
 
 function remediationButtonMeta(actionCode: string): { label: string; Icon: typeof Play } {
@@ -50,9 +51,50 @@ export function ProblemHealthTab() {
   const [sealRounds, setSealRounds] = useState('50');
   const [sealSeed, setSealSeed] = useState('12345');
   const [sealNoCache, setSealNoCache] = useState(true);
+  const [selectedQaCaseId, setSelectedQaCaseId] = useState('');
 
   const activePid = selectedIdx !== null ? problems[selectedIdx]?._id || '' : '';
-  useEffect(() => { setSealModalOpen(false); }, [currentSubtitle, activePid]);
+  useEffect(() => {
+    setSealModalOpen(false);
+    setSelectedQaCaseId('');
+  }, [currentSubtitle, activePid]);
+
+  const qaTranscriptEntries = useMemo(() => {
+    if (!activePid) return [] as Array<{ id: string; view: TranscriptView }>;
+    const qaTask = actionTasks.find(
+      (t) =>
+        (t.action === 'judge-qa' ||
+          (t.action === 'remediation' && t.actionCode === 'refresh_judge_qa_evidence')) &&
+        t.problemId === activePid &&
+        t.result &&
+        typeof t.result === 'object'
+    );
+    const rawResult = qaTask?.result as Record<string, unknown> | null | undefined;
+    if (!rawResult) return [] as Array<{ id: string; view: TranscriptView }>;
+    const problemPayload =
+      rawResult.problems && typeof rawResult.problems === 'object'
+        ? ((rawResult.problems as Record<string, unknown>)[activePid] as Record<string, unknown> | undefined)
+        : rawResult;
+    const viewsObj = (problemPayload?.transcript_views ?? rawResult.transcript_views) as
+      | Record<string, unknown>
+      | undefined;
+    if (!viewsObj || typeof viewsObj !== 'object') return [] as Array<{ id: string; view: TranscriptView }>;
+    const out: Array<{ id: string; view: TranscriptView }> = [];
+    for (const [caseId, rawView] of Object.entries(viewsObj)) {
+      const normalized = normalizeToTranscriptView(rawView as TranscriptView);
+      if (normalized) out.push({ id: caseId, view: normalized });
+    }
+    return out;
+  }, [actionTasks, activePid]);
+
+  const activeQaTranscript = useMemo(() => {
+    if (qaTranscriptEntries.length === 0) return null;
+    return (
+      qaTranscriptEntries.find((entry) => entry.id === selectedQaCaseId) ||
+      qaTranscriptEntries.find((entry) => entry.view.status !== 'AC') ||
+      qaTranscriptEntries[0]
+    );
+  }, [qaTranscriptEntries, selectedQaCaseId]);
 
   if (selectedIdx === null || !problems[selectedIdx]) return null;
   const prob = problems[selectedIdx];
@@ -415,6 +457,50 @@ export function ProblemHealthTab() {
             )}
           </section>
         </div>
+      )}
+
+      {/* Judge QA Interactive Transcript Viewer */}
+      {item && activeQaTranscript && (
+        <section className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[12.5px] font-semibold">Judge QA 交互 Transcript 排障</span>
+            {qaTranscriptEntries.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {qaTranscriptEntries.map((entry) => {
+                  const active = entry.id === activeQaTranscript.id;
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => setSelectedQaCaseId(entry.id)}
+                      className="px-2 py-0.5 rounded font-mono text-[11px] border"
+                      style={
+                        active
+                          ? {
+                              background: 'var(--accent-soft)',
+                              borderColor: 'var(--accent)',
+                              color: 'var(--accent)',
+                              fontWeight: 600,
+                            }
+                          : {
+                              background: 'var(--bg-surface)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-muted)',
+                            }
+                      }
+                    >
+                      {entry.id} ({entry.view.status})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          <TranscriptViewer
+            transcript={activeQaTranscript.view}
+            title={`Judge QA · ${activeQaTranscript.id}`}
+          />
+        </section>
       )}
 
       {/* Seal Parameter Modal */}

@@ -497,8 +497,6 @@ def lint_problem(root, workspace, entry):
         if not isinstance(stress, dict):
             errors.append("stress must be a mapping")
         else:
-            if judge_type in {"interactive", "multi-pass"}:
-                errors.append(f"stress is not supported for {judge_type} judging")
             generator = stress.get("generator")
             if not generator:
                 errors.append("stress.generator is required")
@@ -508,6 +506,7 @@ def lint_problem(root, workspace, entry):
                     errors.append(f"stress.generator must stay inside the problem directory: {generator}")
                 elif not generator_path.is_file():
                     errors.append(f"stress generator not found: {generator}")
+            brute_optional = judge_type in {"interactive", "multi-pass"}
             for role, solution_kind in (("accepted", "accepted"), ("brute", "brute")):
                 override = stress.get(role)
                 if override:
@@ -518,7 +517,7 @@ def lint_problem(root, workspace, entry):
                         )
                     elif not override_path.is_file():
                         errors.append(f"stress {role} not found: {override}")
-                else:
+                elif not (role == "brute" and brute_optional):
                     entries = solutions.get(solution_kind) or []
                     entries = entries if isinstance(entries, list) else [entries]
                     if not any((item.get("file") if isinstance(item, dict) else item) for item in entries):

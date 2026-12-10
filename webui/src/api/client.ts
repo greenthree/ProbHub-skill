@@ -6,6 +6,8 @@ import type {
   HealthSummary,
   SandboxProblemInfo,
   SandboxResult,
+  StressCounterexampleDetail,
+  StressCounterexampleSummary,
   WebUiActionName,
   WorkspacePackageItem,
 } from '../types/probhub';
@@ -242,6 +244,47 @@ export async function fetchWorkspacePackages(subtitle: string): Promise<Workspac
     return [];
   }
   return Array.isArray(data.packages) ? data.packages : [];
+}
+
+export async function fetchStressArtifacts(
+  subtitle: string,
+  problemId: string
+): Promise<{
+  artifacts: StressCounterexampleSummary[];
+  latest: StressCounterexampleDetail | null;
+}> {
+  const res = await fetch(
+    `/api/actions/stress-artifacts?subtitle=${encodeURIComponent(subtitle)}&problem_id=${encodeURIComponent(problemId)}`
+  );
+  const data = await res.json();
+  if (!res.ok || !data?.success) {
+    return { artifacts: [], latest: null };
+  }
+  return {
+    artifacts: Array.isArray(data.artifacts) ? data.artifacts : [],
+    latest: data.latest ?? null,
+  };
+}
+
+export async function fetchStressArtifactDetail(
+  subtitle: string,
+  problemId: string,
+  artifact: string
+): Promise<StressCounterexampleDetail | null> {
+  const res = await fetch(
+    `/api/actions/stress-artifact?subtitle=${encodeURIComponent(subtitle)}&problem_id=${encodeURIComponent(problemId)}&artifact=${encodeURIComponent(artifact)}`
+  );
+  const data = await res.json();
+  if (!res.ok || !data?.success) {
+    return null;
+  }
+  return {
+    artifact: data.artifact,
+    path: data.path,
+    metadata: data.metadata || {},
+    accepted_transcript: data.accepted_transcript ?? null,
+    brute_transcript: data.brute_transcript ?? null,
+  };
 }
 
 export async function startWorkspaceAction(

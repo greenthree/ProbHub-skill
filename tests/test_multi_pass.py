@@ -130,7 +130,7 @@ class MultiPassIntegrationTests(unittest.TestCase):
 
             config["judge"]["multi_pass"]["max_passes"] = 17
             config["judge"]["checker"] = "code/output_validator.cpp"
-            config["stress"] = {"generator": "code/inmaker.cpp"}
+            config["stress"] = {"generator": "code/missing_gen.cpp"}
             write_yaml(problem_dir / "probhub.yaml", config)
 
             _, ws = load_workspace(root)
@@ -140,7 +140,7 @@ class MultiPassIntegrationTests(unittest.TestCase):
             joined = "\n".join(lint["errors"])
             self.assertIn("judge.multi_pass.max_passes", joined)
             self.assertIn("judge.checker is not used for multi-pass judging", joined)
-            self.assertIn("stress is not supported for multi-pass judging", joined)
+            self.assertIn("stress generator not found", joined)
 
     def test_multi_pass_protocol_violations_return_fail(self):
         with tempfile.TemporaryDirectory(prefix="probhub-mp-proto-") as tmp:

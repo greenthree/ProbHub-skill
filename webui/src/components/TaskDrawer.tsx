@@ -1,6 +1,49 @@
 import { Terminal, X } from 'lucide-react';
+import { useState } from 'react';
+import { TranscriptViewer, normalizeToTranscriptView } from './TranscriptViewer';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import type { TranscriptView } from '../types/probhub';
 import { badgeStyleForStatus } from '../utils/format';
+
+function extractTaskTranscript(
+  result: Record<string, unknown> | null | undefined,
+  problemId?: string | null
+): { title: string; view: TranscriptView } | null {
+  if (!result || typeof result !== 'object') return null;
+  const scoped =
+    problemId &&
+    result.problems &&
+    typeof result.problems === 'object' &&
+    (result.problems as Record<string, unknown>)[problemId] &&
+    typeof (result.problems as Record<string, unknown>)[problemId] === 'object'
+      ? ((result.problems as Record<string, unknown>)[problemId] as Record<string, unknown>)
+      : result;
+
+  const brute = scoped.brute as Record<string, unknown> | undefined;
+  const accepted = scoped.accepted as Record<string, unknown> | undefined;
+  const bruteView = normalizeToTranscriptView(brute?.transcript_view as TranscriptView | undefined);
+  if (bruteView && bruteView.status !== 'AC') {
+    return { title: 'Target / Brute Transcript', view: bruteView };
+  }
+  const acceptedView = normalizeToTranscriptView(
+    accepted?.transcript_view as TranscriptView | undefined
+  );
+  if (acceptedView) {
+    return { title: 'Accepted Transcript', view: acceptedView };
+  }
+  if (bruteView) {
+    return { title: 'Target / Brute Transcript', view: bruteView };
+  }
+  const qaViews = scoped.transcript_views as Record<string, unknown> | undefined;
+  if (qaViews && typeof qaViews === 'object') {
+    const entries = Object.entries(qaViews);
+    for (const [id, raw] of entries) {
+      const view = normalizeToTranscriptView(raw as TranscriptView);
+      if (view) return { title: `QA · ${id}`, view };
+    }
+  }
+  return null;
+}
 
 export function TaskDrawer() {
   const {
@@ -10,6 +53,7 @@ export function TaskDrawer() {
     cancelWorkspaceAction,
     selectProblemById,
   } = useWorkspaceStore();
+  const [expandedTx, setExpandedTx] = useState<Record<string, boolean>>({});
 
   if (!taskDrawerOpen) return null;
 
@@ -44,6 +88,8 @@ export function TaskDrawer() {
               task.status === 'queued' ||
               task.status === 'running' ||
               task.status === 'cancelling';
+            const taskTranscript = extractTaskTranscript(task.result, task.problemId);
+            const txOpen = Boolean(expandedTx[task.jobId]);
             return (
               <div
                 key={task.jobId}
@@ -83,6 +129,27 @@ export function TaskDrawer() {
                   >
                     {task.logs}
                   </pre>
+                )}
+
+                {taskTranscript && (
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedTx((prev) => ({ ...prev, [task.jobId]: !prev[task.jobId] }))
+                      }
+                      className="btn-secondary px-2 py-0.5 rounded text-[11px] font-mono"
+                    >
+                      {txOpen ? '收起 Transcript' : '查看 Transcript'}
+                    </button>
+                    {txOpen && (
+                      <TranscriptViewer
+                        transcript={taskTranscript.view}
+                        title={taskTranscript.title}
+                        compact
+                      />
+                    )}
+                  </div>
                 )}
 
                 <div className="flex items-center justify-between gap-2 pt-0.5">

@@ -1,6 +1,6 @@
 # ProbHub Stress Differential Testing
 
-`probhub stress` 用随机或定向小数据反复比较 accepted 与 brute，发现首个不一致后立即保存可重放反例。它适用于 `judge.type: standard` 和 `judge.type: custom`；当前不支持交互题。
+`probhub stress` 用随机或定向小数据反复验证标程并对照 brute 或目标错解，发现首个反例后立即保存可重放记录。它支持 `standard`、`custom`、`interactive` 以及 `multi-pass`（离线与轮内交互通信题，含 `communication` 别名）。
 
 ## 1. 配置
 
@@ -35,7 +35,7 @@ stress:
 | `time_limit` | 否 | `max(limits.time * 2, 5)` 秒 | accepted 和 brute 每次运行的超时 |
 | `tool_timeout` | 否 | `5` 秒 | generator、validator 和 Checker 每次运行的超时 |
 | `accepted` | 否 | `solutions.accepted` 第一项 | 差分中的可信实现 |
-| `brute` | 否 | `solutions.brute` 第一项 | 差分中的对照实现 |
+| `brute` | 否 | `solutions.brute` 第一项 | 差分中的对照实现；`interactive` / `multi-pass` 下可省略（单解自检模式） |
 
 `generator`、`accepted`、`brute`、`judge.validator` 和自定义题的 `judge.checker` 支持 `.cpp`、`.py` 或当前平台可直接执行的文件。C++ 会以 C++17、`-O2` 临时编译；构建目录在命令结束后删除，不写入 `code/`。
 
@@ -149,9 +149,19 @@ checker <input-file> <answer-file> <feedback-dir>
 
 brute stdout 从 Checker stdin 传入。Checker 返回 AC 表示两份输出在题目语义下等价；WA 表示发现反例；FAIL、异常返回或超时属于评测基础设施失败。
 
-### `interactive`
+### `interactive` 与 `multi-pass`（交互 / 通信题）
 
-`judge.type: interactive` 当前不支持 `probhub stress`。`probhub lint` 会报告配置错误，直接运行也会以非零退出码拒绝。交互题继续使用 `probhub judge` 验证 Interactor 和选手程序。
+交互题（`judge.type: interactive`，配置 `judge.interactor` 与可选 `judge.interactive.{idle_limit, transcript_limit}`）和通信题（`judge.type: multi-pass`，含 `communication` 别名，配置 `judge.output_validator`、`judge.multi_pass.{max_passes, interactive}` 与可选 `judge.interactive`）由在线裁决者直接判分，支持两种 Stress 模式：
+
+- **单解自检模式**（省略 `stress.brute` 且未传 `--against`）：每轮执行 `generator → validator → session(accepted)`；只要 `accepted` 出现 `WA`/`RE`/`TLE`/`MLE`/`OLE` 立即停机保存反例与有界 transcript。
+- **双解对照 / `--against` 猎杀模式**：`accepted` 与 `brute`（或 `--against` 目标）分别在独立会话中运行同一份 `input_data`：
+  - `accepted` 非 AC（且非基础设施失败）→ `counterexample`（`reason = accepted_<status>`）；
+  - `accepted == AC` 且 `brute` 非 AC（且非基础设施失败）→ `counterexample`（`reason = brute_<status>`；`--against` 下记为 `killer_found`）；
+  - 双方均为 `AC` → `match`，继续下一轮。
+
+严格延续 fail-closed 语义：交互器/通信驱动 `_fail` 或非 42/43 异常退出、资源超限、输出控制异常或进程树清理失败（`PROCESS_CLEANUP_FAILED`）一律归为 `kind = "infrastructure"`，绝不计为 `counterexample` 或有效 killer。
+
+反例目录在共享诊断预算 `E + min(E, 8 MiB)` 内额外写入有界 `accepted.transcript.json`（及可选 `brute.transcript.json`），记录统一视图字段（`mode`、`status`、`timeout_kind`、`transcript_bytes`、`transcript_limit`、`transcript_truncated` 与逐轮 `rounds[]`）；`--replay` 读取 `input.in` 自动按原题型重跑会话。使用 `--fixate` 固化交互/通信 killer 时，会先用 `solutions.accepted` 第一项复核 `AC`，再按协议约定写入空 `.ans`（满足 `.in`/`.ans` 成对 Schema 约束）并走原子 journal 事务落盘。
 
 ## 4. 命令
 
@@ -218,6 +228,8 @@ probhub stress L01 --replay "L01/.probhub/stress/20260710-120000-r37-s12381/inpu
     ├── brute.out
     ├── brute.stderr
     ├── checker.stderr
+    ├── accepted.transcript.json
+    ├── brute.transcript.json
     └── metadata.json
 ```
 
@@ -261,7 +273,7 @@ Replay 结果另外包含 `replay: true`、`artifact`、`input`、`seed` 和 `ro
 | 输出不等价或 Checker 判 WA | `counterexample` | `output_mismatch` | 是 |
 | Generator RE/TLE/MLE/OLE | `infrastructure` | `generator_re` / `generator_tle` / `generator_mle` / `generator_ole` | 是 |
 | Validator 拒绝或异常 | `infrastructure` | `validator_rejected` | 是 |
-| Checker FAIL、RE/TLE/MLE/OLE 或进程超限 | `infrastructure` | `checker_failed` | 是 |
+| Checker / Interactor / Output Validator FAIL、异常或清理失败 | `infrastructure` | `checker_failed` / `interactor_failed` / `output_validator_failed` / `*_process_cleanup_failed` | 是 |
 | Schema、路径或编译错误 | 命令错误 | `error` 字段 | 通常否 |
 
 进程正常退出且输出匹配才记为该轮通过。即使 brute 本来只用于小数据，brute 超时也会作为反例停止，通常说明生成规模过大或 `stress.time_limit` 太小。
@@ -314,7 +326,7 @@ probhub stress L05 --against code/wrong_greedy.cpp --fixate greedy-kill01 --grou
 
 - `--fixate` 要求 `--against` 目标已在 `solutions.*` 声明（否则以 `fixate_undeclared` 拒绝）——未声明的目标写进 `data.groups.targets` 会直接 lint 失败。`--against` 本身可指向题目目录内任意文件，用于探索。
 - 预检在开跑前完成：case 名不合法（`fixate_invalid`）、case 数据或配方已存在（`fixate_exists`）、目标未声明（`fixate_undeclared`）都立即失败，不浪费猎杀轮次。命中后在写锁内重读 live 配置，并复核配置以及 Generator、Validator、Checker、accepted 和目标源码；猎杀期间发生相关变化时返回 `fixate_inputs_changed`，不发布文件。
-- Core 会用命中轮记录的精确 argv 重新运行 live Generator，并要求归一化后的输入逐字节一致；不确定生成器返回 `fixate_nondeterministic`。随后重新运行 live Validator、stress accepted、目标解法与 Checker，确认当前输入仍是 killer。固化的 `.ans` 始终重新运行 `solutions.accepted` 第一项生成，与 `probhub gen` 同源；Custom Judge 还会让 Checker 复核该 jury answer，失败返回 `fixate_answer_failed`。
+- 固化的 `.ans` 在 `standard`/`custom` 下重新运行 `solutions.accepted` 第一项生成（Custom Judge 还会经 Checker 复核），在 `interactive`/`multi-pass` 下经 Interactor/Output Validator 验证第一项 `accepted` 返回 `AC` 后写入空 `.ans`；失败返回 `fixate_answer_failed`。
 - `.in`、`.ans` 和 `probhub.yaml` 先全部写入题目目录内的 staging，并在替换前写 journal；三者准备完成后才发布。任一写入或替换失败返回 `fixate_publish_failed` 并回滚。回滚不完整时以 `fixate_rollback_failed` 保留恢复材料；进程硬中断遗留的 journal 会在下次 fixate 取得锁后恢复。
 - 既有组名、pattern 和 target 也按大小写不敏感规则合并；写回时统一使用本次 case 与声明解法的规范路径，避免在 Linux 上生成无法匹配的数据组。
 - 目标进程无法启动（`start_error`，如不可执行/损坏的文件）不算击杀：按基础设施错误处理，不产生 `killer_found`。

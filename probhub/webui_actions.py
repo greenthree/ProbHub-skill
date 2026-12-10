@@ -24,7 +24,7 @@ from .webui_tasks import (
     prune_job_registry,
     public_job_payload,
 )
-from .workspace import problem_entries
+from .workspace import problem_entries, resolve_problem_dir
 
 
 ALLOWED_WEBUI_ACTIONS = frozenset({
@@ -44,8 +44,10 @@ ALLOWED_WEBUI_ACTIONS = frozenset({
 
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._/@:+-]{1,128}$")
 _SAFE_CASE_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_SAFE_ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _SKIP_SCAN_DIRS = frozenset({".git", ".probhub", "node_modules", "__pycache__", ".venv", "venv", "data"})
 DEFAULT_ACTION_OUTPUT_BYTES = 16 * 1024 * 1024
+MAX_STRESS_ARTIFACT_READ_BYTES = 2 * 1024 * 1024
 
 
 def _valid_problem_ids(workspace):
@@ -189,6 +191,116 @@ def list_workspace_packages(root, *, max_items=64):
             if len(results) >= max_items:
                 return results
     return results
+
+
+def _stress_root_for_problem(root, workspace, problem_id):
+    pid = _require_problem_id(workspace, problem_id)
+    entry = next(
+        (
+            item
+            for item in problem_entries(workspace)
+            if isinstance(item, dict) and str(item.get("id")) == pid
+        ),
+        None,
+    )
+    if entry is None:
+        raise ProbHubError(f"unknown Schema v1 problem id: {problem_id!r}", code="unknown_problem")
+    base = Path(root).resolve()
+    problem_dir = resolve_problem_dir(base, entry).resolve()
+    probhub_dir = problem_dir / ".probhub"
+    stress_dir = probhub_dir / "stress"
+    if probhub_dir.is_symlink() or stress_dir.is_symlink():
+        raise ProbHubError("stress artifact directory must not be a symlink", code="invalid_artifact_path")
+    return base, problem_dir, stress_dir
+
+
+def _read_bounded_json_file(path, *, max_bytes=MAX_STRESS_ARTIFACT_READ_BYTES):
+    target = Path(path)
+    if target.is_symlink() or not target.is_file():
+        return None
+    try:
+        size = target.stat().st_size
+        if size > int(max_bytes):
+            return None
+        with target.open("rb") as stream:
+            raw = stream.read(int(max_bytes) + 1)
+        if len(raw) > int(max_bytes):
+            return None
+        parsed = json.loads(raw.decode("utf-8", errors="replace"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def list_stress_counterexamples(root, workspace, problem_id, *, max_items=16):
+    """Return read-only summaries of recent stress counterexamples for one problem."""
+    base, problem_dir, stress_dir = _stress_root_for_problem(root, workspace, problem_id)
+    if not stress_dir.is_dir():
+        return []
+    resolved_stress = stress_dir.resolve()
+    if problem_dir not in resolved_stress.parents:
+        raise ProbHubError("stress artifact directory escaped problem directory", code="invalid_artifact_path")
+    items = []
+    for child in stress_dir.iterdir():
+        name = child.name
+        if not _SAFE_ARTIFACT_NAME_RE.fullmatch(name):
+            continue
+        if child.is_symlink() or not child.is_dir():
+            continue
+        resolved = child.resolve()
+        if resolved_stress not in resolved.parents:
+            continue
+        meta = _read_bounded_json_file(resolved / "metadata.json", max_bytes=256 * 1024) or {}
+        try:
+            mtime = int(resolved.stat().st_mtime)
+        except OSError:
+            mtime = 0
+        items.append({
+            "artifact": name,
+            "path": resolved.relative_to(base).as_posix(),
+            "created_at": meta.get("created_at") or "",
+            "mtime": mtime,
+            "kind": meta.get("kind") or "counterexample",
+            "reason": meta.get("reason") or "",
+            "message": meta.get("message") or "",
+            "judge_type": meta.get("judge_type") or "",
+            "seed": meta.get("seed"),
+            "round": meta.get("round"),
+            "replayable": bool(meta.get("replayable", True)),
+            "brute": meta.get("brute"),
+            "has_accepted_transcript": (resolved / "accepted.transcript.json").is_file() and not (resolved / "accepted.transcript.json").is_symlink(),
+            "has_brute_transcript": (resolved / "brute.transcript.json").is_file() and not (resolved / "brute.transcript.json").is_symlink(),
+        })
+    items.sort(key=lambda item: (str(item.get("created_at") or ""), int(item.get("mtime") or 0), item["artifact"]), reverse=True)
+    return items[: max(int(max_items), 0)]
+
+
+def load_stress_counterexample(root, workspace, problem_id, artifact_name):
+    """Return read-only metadata and bounded transcripts for one saved stress counterexample."""
+    if not isinstance(artifact_name, str) or not _SAFE_ARTIFACT_NAME_RE.fullmatch(artifact_name):
+        raise ProbHubError("invalid stress artifact name", code="invalid_artifact_path")
+    base, problem_dir, stress_dir = _stress_root_for_problem(root, workspace, problem_id)
+    if not stress_dir.is_dir():
+        raise ProbHubError("stress artifact not found", code="artifact_not_found")
+    resolved_stress = stress_dir.resolve()
+    if problem_dir not in resolved_stress.parents:
+        raise ProbHubError("stress artifact directory escaped problem directory", code="invalid_artifact_path")
+    candidate = stress_dir / artifact_name
+    if candidate.is_symlink() or not candidate.is_dir():
+        raise ProbHubError("stress artifact not found", code="artifact_not_found")
+    resolved = candidate.resolve()
+    if resolved_stress not in resolved.parents:
+        raise ProbHubError("stress artifact path escaped stress directory", code="invalid_artifact_path")
+    meta = _read_bounded_json_file(resolved / "metadata.json", max_bytes=256 * 1024) or {}
+    accepted_transcript = _read_bounded_json_file(resolved / "accepted.transcript.json")
+    brute_transcript = _read_bounded_json_file(resolved / "brute.transcript.json")
+    return {
+        "artifact": artifact_name,
+        "path": resolved.relative_to(base).as_posix(),
+        "metadata": meta,
+        "accepted_transcript": accepted_transcript,
+        "brute_transcript": brute_transcript,
+    }
 
 
 def build_action_command(root, workspace, action, *, problem_id=None, params=None):

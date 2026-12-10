@@ -202,7 +202,7 @@ judge:
         expected: {status: OLE}
 ```
 
-Interactor 题不走普通 `gen` 或 `stress`；输入数据、交互 transcript 和 fixture 的职责要分别说明。内建行为只用于通用故障路径，题目特定协议必须由 `code/judge-qa/` 中的模拟选手覆盖。`judge-qa` 必须区分选手错误与 Interactor/进程控制基础设施错误。
+Interactor 题不走普通 `gen`，但支持单解自检或双解/`--against` `probhub stress` 与 `--fixate`；输入数据、交互 transcript 和 fixture 的职责要分别说明。内建行为只用于通用故障路径，题目特定协议必须由 `code/judge-qa/` 中的模拟选手覆盖。`judge-qa` 必须区分选手错误与 Interactor/进程控制基础设施错误。
 
 ## 4. 失败后从哪里重跑
 
